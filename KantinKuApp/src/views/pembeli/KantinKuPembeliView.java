@@ -1,5 +1,6 @@
 package views.pembeli;
 
+import models.DetailPesanan;
 import models.Menu;
 import models.ItemKeranjang;
 import models.Pesanan;
@@ -7,6 +8,7 @@ import controllers.PembeliController;
 import controllers.AntrianController;
 import services.Keranjang;
 import util.JendelaUtil;
+import util.SearchFieldUtil;
 import views.antri.AntrianFrame;
 import java.io.IOException;
 import java.util.LinkedHashMap;
@@ -24,6 +26,9 @@ import java.awt.datatransfer.StringSelection;
 import java.io.File;
 import java.nio.file.Path;
 import java.net.URL;
+import java.awt.print.PrinterJob;
+import java.awt.print.PrinterException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -81,6 +86,7 @@ public class KantinKuPembeliView extends JFrame {
     private String filterAktif = "Semua";
 
     private final List<Menu> dataMasterMenu = new ArrayList<>();
+    private final Map<String, ImageIcon> imageCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final PembeliController controller;
 
     public KantinKuPembeliView() {
@@ -114,7 +120,7 @@ public class KantinKuPembeliView extends JFrame {
         btnAntrian.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(COLOR_TERRACOTTA, 1),
                 new EmptyBorder(7, 12, 7, 12)));
-        btnAntrian.addActionListener(e -> new AntrianFrame(new AntrianController()).setVisible(true));
+        btnAntrian.addActionListener(e -> views.antri.AntrianFrame.bukaJendelaAntrian());
         headerPanel.add(btnAntrian, BorderLayout.EAST);
 
         tabbedPane = new JTabbedPane();
@@ -136,6 +142,14 @@ public class KantinKuPembeliView extends JFrame {
         lblBadgeKeranjang.setForeground(Color.WHITE);
         lblBadgeKeranjang.setFont(new Font("SansSerif", Font.BOLD, 11));
 
+        JPanel tabKeranjangHeader = new JPanel(new FlowLayout(FlowLayout.CENTER, 6, 0));
+        tabKeranjangHeader.setOpaque(false);
+        JLabel tabKeranjangLabel = new JLabel("Keranjang");
+        tabKeranjangLabel.setFont(tabbedPane.getFont());
+        tabKeranjangHeader.add(tabKeranjangLabel);
+        tabKeranjangHeader.add(lblBadgeKeranjang);
+        tabbedPane.setTabComponentAt(2, tabKeranjangHeader);
+
         setLayout(new BorderLayout());
         add(headerPanel, BorderLayout.NORTH);
         add(tabbedPane, BorderLayout.CENTER);
@@ -150,9 +164,15 @@ public class KantinKuPembeliView extends JFrame {
         }
     }
 
-    private int stokTersedia(String namaMenu) {
+    private int stokTersedia(Menu menu) {
+        if (menu == null) return 0;
         for (Menu m : dataMasterMenu) {
-            if (m.getNama().equalsIgnoreCase(namaMenu)) return m.getStok();
+            if (menu.getId() != null && !menu.getId().isBlank() && menu.getId().equals(m.getId())) {
+                return m.getStok();
+            }
+            if (m.getNama().equalsIgnoreCase(menu.getNama())) {
+                return m.getStok();
+            }
         }
         return 0;
     }
@@ -162,17 +182,25 @@ public class KantinKuPembeliView extends JFrame {
      * dan perubahan status pesanan (misalnya pesanan sudah dikonfirmasi penjual).
      */
     private void mulaiSinkronisasi() {
-        penandaPesananTerlihat = controller.penandaPesanan();
+        try {
+            penandaPesananTerlihat = controller.penandaPesanan();
+        } catch (Exception ex) {
+            penandaPesananTerlihat = Long.MIN_VALUE;
+        }
         timerSinkron = new javax.swing.Timer(1500, e -> {
-            long katalog = penandaKatalogBersama();
-            if (katalog != penandaKatalogTerlihat) {
-                muatKatalogBersama();
-                updateGridMenu();
-            }
-            long pesanan = controller.penandaPesanan();
-            if (pesanan != penandaPesananTerlihat) {
-                penandaPesananTerlihat = pesanan;
-                updatePesananSayaTampilan();
+            try {
+                long katalog = penandaKatalogBersama();
+                if (katalog != penandaKatalogTerlihat) {
+                    muatKatalogBersama();
+                    updateGridMenu();
+                }
+                long pesanan = controller.penandaPesanan();
+                if (pesanan != penandaPesananTerlihat) {
+                    penandaPesananTerlihat = pesanan;
+                    updatePesananSayaTampilan();
+                }
+            } catch (Exception ex) {
+                // Jangan lempar uncaught exception ke EDT bila koneksi DB terputus sesaat
             }
         });
         timerSinkron.start();
@@ -212,18 +240,25 @@ public class KantinKuPembeliView extends JFrame {
      * Menu pembeli berasal dari katalog aktif di database.
      */
     private void muatKatalogBersama() {
-        penandaKatalogTerlihat = penandaKatalogBersama();
         try {
+            long penandaBaru = penandaKatalogBersama();
             Optional<List<Menu>> katalog = controller.bacaMenuAktif();
             if (katalog.isEmpty()) {
                 dataMasterMenu.clear();
-                return;
+            } else {
+                dataMasterMenu.clear();
+                dataMasterMenu.addAll(katalog.get());
             }
-            dataMasterMenu.clear();
-            dataMasterMenu.addAll(katalog.get());
-        } catch (IOException ex) {
+            penandaKatalogTerlihat = penandaBaru;
+            if (keranjang.sinkronkanDenganKatalog(dataMasterMenu)) {
+                if (lblBadgeKeranjang != null) {
+                    lblBadgeKeranjang.setText(" " + keranjang.getTotalQty() + " ");
+                }
+                updateKeranjangTampilan();
+                updateRingkasanTampilan();
+            }
+        } catch (Exception ex) {
             System.err.println("Katalog bersama tidak dapat dibaca: " + ex.getMessage());
-            dataMasterMenu.clear();
         }
     }
 
@@ -446,13 +481,14 @@ public class KantinKuPembeliView extends JFrame {
         lblCariTitle.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         txtCariMenu = new JTextField();
-        txtCariMenu.setFont(new Font("SansSerif", Font.PLAIN, 13));
-        txtCariMenu.setPreferredSize(new Dimension(240, 36));
-        txtCariMenu.setMaximumSize(new Dimension(240, 36));
-        txtCariMenu.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(220, 210, 200), 1, true),
-                new EmptyBorder(5, 12, 5, 12)
-        ));
+        JPanel searchFieldWrapper = SearchFieldUtil.wrapWithClearButton(
+                txtCariMenu,
+                new Color(220, 210, 200),
+                COLOR_PRIMARY_DARK,
+                COLOR_TEXT_MUTED,
+                new Dimension(240, 36),
+                null
+        );
 
         txtCariMenu.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent e) { updateGridMenu(); }
@@ -462,7 +498,7 @@ public class KantinKuPembeliView extends JFrame {
 
         searchGroup.add(lblCariTitle);
         searchGroup.add(Box.createVerticalStrut(4));
-        searchGroup.add(txtCariMenu);
+        searchGroup.add(searchFieldWrapper);
 
         topHeaderSection.add(titleGroup, BorderLayout.WEST);
         topHeaderSection.add(searchGroup, BorderLayout.EAST);
@@ -681,7 +717,7 @@ public class KantinKuPembeliView extends JFrame {
     }
 
     private void showModalPesan(Menu menu, ImageIcon iconGambar) {
-        final int sisaStok = menu.getStok() - keranjang.jumlahDi(menu.getNama());
+        final int sisaStok = menu.getStok() - keranjang.jumlahDi(menu);
         if (menu.getStok() <= 0) {
             JOptionPane.showMessageDialog(this, "Maaf, stok " + menu.getNama() + " sedang habis.",
                     "Stok habis", JOptionPane.WARNING_MESSAGE);
@@ -1048,7 +1084,7 @@ public class KantinKuPembeliView extends JFrame {
         if (index < 0 || index >= keranjang.getListItems().size()) return;
         ItemKeranjang item = keranjang.getListItems().get(index);
         Menu menu = item.getMenu();
-        int stok = stokTersedia(menu.getNama());
+        int stok = stokTersedia(menu);
         if (stok <= 0) {
             JOptionPane.showMessageDialog(this, "Stok " + menu.getNama() + " sudah habis. Hapus dari keranjang.",
                     "Stok habis", JOptionPane.WARNING_MESSAGE);
@@ -1228,7 +1264,6 @@ public class KantinKuPembeliView extends JFrame {
                 BorderFactory.createLineBorder(new Color(225, 215, 205), 1),
                 new EmptyBorder(5, 12, 5, 12)
         ));
-        
 
         JLabel lblNamaHint = new JLabel("<html><font color='#D32F2F'>*</font> Wajib diisi.</html>");
         lblNamaHint.setFont(new Font("SansSerif", Font.PLAIN, 11));
@@ -1246,10 +1281,15 @@ public class KantinKuPembeliView extends JFrame {
         cardForm.add(lblNamaHint);
         cardForm.add(Box.createVerticalStrut(20));
 
-        JLabel lblSectionTitle1 = new JLabel("Ringkasan Pesanan");
+        JLabel lblSectionTitle1 = new JLabel("Ringkasan & Catatan Pesanan");
         lblSectionTitle1.setFont(new Font("SansSerif", Font.BOLD, 14));
         lblSectionTitle1.setForeground(COLOR_PRIMARY_DARK);
         lblSectionTitle1.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel lblSectionSub1 = new JLabel("Tambahkan catatan khusus pada masing-masing menu jika diperlukan (opsional).");
+        lblSectionSub1.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        lblSectionSub1.setForeground(COLOR_TEXT_MUTED);
+        lblSectionSub1.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         panelRingkasanPesanan = new JPanel();
         panelRingkasanPesanan.setLayout(new BoxLayout(panelRingkasanPesanan, BoxLayout.Y_AXIS));
@@ -1261,6 +1301,8 @@ public class KantinKuPembeliView extends JFrame {
         ));
 
         cardForm.add(lblSectionTitle1);
+        cardForm.add(Box.createVerticalStrut(2));
+        cardForm.add(lblSectionSub1);
         cardForm.add(Box.createVerticalStrut(8));
         cardForm.add(panelRingkasanPesanan);
         cardForm.add(Box.createVerticalStrut(20));
@@ -1362,8 +1404,9 @@ public class KantinKuPembeliView extends JFrame {
                 txtHpPembeli.requestFocus();
                 return;
             }
-            if (!hpInput.matches("\\+?[0-9 .-]{8,18}")) {
-                JOptionPane.showMessageDialog(this, "Nomor telepon tidak valid. Contoh: 081234567890",
+            String digitsOnly = hpInput.replaceAll("[^0-9]", "");
+            if (!hpInput.matches("^(\\+62|62|0)[0-9\\s.-]{7,15}$") || digitsOnly.length() < 9 || digitsOnly.length() > 14) {
+                JOptionPane.showMessageDialog(this, "Nomor telepon tidak valid. Gunakan nomor HP aktif (contoh: 081234567890).",
                         "Nomor telepon", JOptionPane.WARNING_MESSAGE);
                 txtHpPembeli.requestFocus();
                 return;
@@ -1544,16 +1587,25 @@ public class KantinKuPembeliView extends JFrame {
         cardVA.add(Box.createRigidArea(new Dimension(0, 10)));
         cardVA.add(btnSalinVA);
 
+        JPanel panelAksiVA = new JPanel(new GridLayout(1, 2, 10, 0));
+        panelAksiVA.setOpaque(false);
+        panelAksiVA.setMaximumSize(new Dimension(380, 42));
+
+        JButton btnBatalVA = new JButton("Batal");
+        styleButton(btnBatalVA, new Color(130, 115, 105), Color.WHITE);
+        btnBatalVA.setFont(new Font("SansSerif", Font.BOLD, 14));
+        btnBatalVA.addActionListener(e -> dialog.dispose());
+
         JButton btnKonfirmasi = new JButton("Setuju");
         styleButton(btnKonfirmasi, COLOR_TERRACOTTA, Color.WHITE);
         btnKonfirmasi.setFont(new Font("SansSerif", Font.BOLD, 14));
-        btnKonfirmasi.setAlignmentX(Component.CENTER_ALIGNMENT);
-        btnKonfirmasi.setMaximumSize(new Dimension(380, 42));
-
         btnKonfirmasi.addActionListener(e -> {
             dialog.dispose();
             selesaikanPesanan();
         });
+
+        panelAksiVA.add(btnBatalVA);
+        panelAksiVA.add(btnKonfirmasi);
 
         mainPanel.add(lblKode);
         mainPanel.add(Box.createRigidArea(new Dimension(0, 6)));
@@ -1563,7 +1615,7 @@ public class KantinKuPembeliView extends JFrame {
         mainPanel.add(Box.createRigidArea(new Dimension(0, 15)));
         mainPanel.add(cardVA);
         mainPanel.add(Box.createRigidArea(new Dimension(0, 20)));
-        mainPanel.add(btnKonfirmasi);
+        mainPanel.add(panelAksiVA);
         ratakiri(mainPanel);
 
         dialog.add(mainPanel);
@@ -1649,16 +1701,25 @@ public class KantinKuPembeliView extends JFrame {
         panelTotal.add(lblTotalText, BorderLayout.WEST);
         panelTotal.add(lblTotalVal, BorderLayout.EAST);
 
+        JPanel panelAksiQRIS = new JPanel(new GridLayout(1, 2, 10, 0));
+        panelAksiQRIS.setOpaque(false);
+        panelAksiQRIS.setMaximumSize(new Dimension(360, 42));
+
+        JButton btnBatalQRIS = new JButton("Batal");
+        styleButton(btnBatalQRIS, new Color(130, 115, 105), Color.WHITE);
+        btnBatalQRIS.setFont(new Font("SansSerif", Font.BOLD, 14));
+        btnBatalQRIS.addActionListener(e -> dialog.dispose());
+
         JButton btnKonfirmasi = new JButton("Setuju");
         styleButton(btnKonfirmasi, COLOR_TERRACOTTA, Color.WHITE);
         btnKonfirmasi.setFont(new Font("SansSerif", Font.BOLD, 14));
-        btnKonfirmasi.setAlignmentX(Component.CENTER_ALIGNMENT);
-        btnKonfirmasi.setMaximumSize(new Dimension(360, 42));
-
         btnKonfirmasi.addActionListener(e -> {
             dialog.dispose();
             selesaikanPesanan();
         });
+
+        panelAksiQRIS.add(btnBatalQRIS);
+        panelAksiQRIS.add(btnKonfirmasi);
 
         mainPanel.add(lblKode);
         mainPanel.add(Box.createRigidArea(new Dimension(0, 6)));
@@ -1673,7 +1734,7 @@ public class KantinKuPembeliView extends JFrame {
         mainPanel.add(Box.createRigidArea(new Dimension(0, 15)));
         mainPanel.add(panelTotal);
         mainPanel.add(Box.createRigidArea(new Dimension(0, 20)));
-        mainPanel.add(btnKonfirmasi);
+        mainPanel.add(panelAksiQRIS);
         ratakiri(mainPanel);
 
         dialog.add(mainPanel);
@@ -1699,13 +1760,15 @@ public class KantinKuPembeliView extends JFrame {
                     IDPesananTerakhir, namaPembeliTerakhir, metodePesananTerakhir,
                     totalPesananTerakhir, "Menunggu konfirmasi", rincianPesananTerakhir,
                     hpPesananTerakhir, controller.sekarang());
-            List<models.DetailPesanan> details = new ArrayList<>();
+            List<DetailPesanan> details = new ArrayList<>();
             for (ItemKeranjang item : keranjang.getListItems()) {
                 int subtotal = item.getMenu().getHarga() * item.getJumlah();
-                details.add(new models.DetailPesanan(item.getMenu().getId(), item.getMenu().getNama(),
-                        item.getJumlah(), item.getMenu().getHarga(), subtotal, ""));
+                String itemNote = item.getCatatan() == null ? "" : item.getCatatan().trim();
+                details.add(new DetailPesanan(item.getMenu().getId(), item.getMenu().getNama(),
+                        item.getJumlah(), item.getMenu().getHarga(), subtotal, itemNote));
             }
             pesanan.setDetails(details);
+            pesanan.setCatatan(Pesanan.buildDetailNotesSummary(details));
             tersimpan = controller.simpanPesanan(pesanan, permintaan);
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(this, "Pesanan belum dapat disimpan: " + ex.getMessage(),
@@ -1736,8 +1799,8 @@ public class KantinKuPembeliView extends JFrame {
 
     private void tampilkanStruk(Pesanan p) {
         JDialog dialog = new JDialog(this, "Struk Pembelian", true);
-        dialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
-        dialog.setSize(470, 640);
+        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+        dialog.setSize(490, 640);
         dialog.setLocationRelativeTo(this);
 
         JPanel root = new JPanel(new BorderLayout(0, 12));
@@ -1750,7 +1813,7 @@ public class KantinKuPembeliView extends JFrame {
         JLabel lblJudul = new JLabel("Struk pesanan " + p.id);
         lblJudul.setFont(new Font("SansSerif", Font.BOLD, 16));
         lblJudul.setForeground(COLOR_PRIMARY_DARK);
-        JLabel lblSub = new JLabel("Cetak struk ini sebagai bukti pemesanan.");
+        JLabel lblSub = new JLabel("Cetak struk ini atau simpan sebagai file bukti pemesanan.");
         lblSub.setFont(new Font("SansSerif", Font.PLAIN, 12));
         lblSub.setForeground(COLOR_TEXT_MUTED);
         atas.add(lblJudul);
@@ -1768,24 +1831,41 @@ public class KantinKuPembeliView extends JFrame {
 
         JPanel tombol = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         tombol.setOpaque(false);
-        JButton btnCetak = new JButton("Cetak");
-        styleButton(btnCetak, COLOR_TERRACOTTA, Color.WHITE);
-        btnCetak.addActionListener(e -> {
-            try {
-                if (!area.print()) return;
-                dialog.dispose();
-                JOptionPane.showMessageDialog(this, "Terima kasih, silakan menunggu pesanan siap.",
-                        "KantinKu", JOptionPane.INFORMATION_MESSAGE);
-                txtNamaPembeli.setText("");
-                txtHpPembeli.setText("");
-                pesananAktifPembeli = null;
-                updatePesananSayaTampilan();
-                tabbedPane.setSelectedIndex(0);
-            } catch (java.awt.print.PrinterException ex) {
-                JOptionPane.showMessageDialog(dialog, "Struk gagal dicetak: " + ex.getMessage(),
-                        "Struk", JOptionPane.ERROR_MESSAGE);
+
+        JButton btnTutup = new JButton("Tutup");
+        styleButton(btnTutup, new Color(130, 115, 105), Color.WHITE);
+        btnTutup.addActionListener(e -> dialog.dispose());
+
+        JButton btnSimpanFile = new JButton("Simpan File");
+        styleButton(btnSimpanFile, new Color(74, 94, 82), Color.WHITE);
+        btnSimpanFile.addActionListener(e -> {
+            JFileChooser chooser = new JFileChooser();
+            chooser.setDialogTitle("Simpan Struk Pesanan");
+            String defaultFileName = "Struk-" + p.id.replaceAll("[^a-zA-Z0-9-]", "") + ".txt";
+            chooser.setSelectedFile(new File(defaultFileName));
+            int pilihan = chooser.showSaveDialog(dialog);
+            if (pilihan == JFileChooser.APPROVE_OPTION) {
+                File target = chooser.getSelectedFile();
+                try (java.io.FileWriter writer = new java.io.FileWriter(target)) {
+                    writer.write(area.getText());
+                    dialog.dispose();
+                    JOptionPane.showMessageDialog(this,
+                            "Terima kasih telah berbelanja!\nSilakan tunggu pesanan siap.",
+                            "KantinKu", JOptionPane.INFORMATION_MESSAGE);
+                    resetSesiPembeliKeAwal();
+                } catch (IOException ex) {
+                    JOptionPane.showMessageDialog(dialog, "Gagal menyimpan berkas struk: " + ex.getMessage(),
+                            "Kesalahan Penyimpanan", JOptionPane.ERROR_MESSAGE);
+                }
             }
         });
+
+        JButton btnCetak = new JButton("Cetak");
+        styleButton(btnCetak, COLOR_TERRACOTTA, Color.WHITE);
+        btnCetak.addActionListener(e -> cetakStrukDenganDialog(dialog, area, p));
+
+        tombol.add(btnTutup);
+        tombol.add(btnSimpanFile);
         tombol.add(btnCetak);
 
         root.add(atas, BorderLayout.NORTH);
@@ -1793,6 +1873,142 @@ public class KantinKuPembeliView extends JFrame {
         root.add(tombol, BorderLayout.SOUTH);
         dialog.add(root);
         dialog.setVisible(true);
+    }
+
+    private void cetakStrukDenganDialog(JDialog parentDialog, JTextArea area, Pesanan p) {
+        PrinterJob job = PrinterJob.getPrinterJob();
+        job.setJobName("Struk KantinKu - " + p.id);
+        job.setPrintable(area.getPrintable(null, null));
+
+        if (!job.printDialog()) {
+            return;
+        }
+
+        JDialog progressDialog = new JDialog(parentDialog, "Mencetak Struk", true);
+        progressDialog.setSize(340, 160);
+        progressDialog.setLocationRelativeTo(parentDialog);
+        progressDialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
+
+        JPanel content = new JPanel(new BorderLayout(12, 12));
+        content.setBackground(Color.WHITE);
+        content.setBorder(new EmptyBorder(16, 20, 16, 20));
+
+        JLabel lblStatus = new JLabel("Mengirim struk ke printer...", SwingConstants.CENTER);
+        lblStatus.setFont(new Font("SansSerif", Font.PLAIN, 13));
+        lblStatus.setForeground(COLOR_PRIMARY_DARK);
+
+        JProgressBar progressBar = new JProgressBar();
+        progressBar.setIndeterminate(true);
+
+        JButton btnCancel = new JButton("Cancel Printing");
+        styleButton(btnCancel, new Color(175, 55, 45), Color.WHITE);
+        btnCancel.setFont(new Font("SansSerif", Font.BOLD, 12));
+
+        AtomicBoolean isCancelled = new AtomicBoolean(false);
+
+        btnCancel.addActionListener(ev -> {
+            isCancelled.set(true);
+            job.cancel();
+            progressDialog.dispose();
+            JOptionPane.showMessageDialog(parentDialog, "Pencetakan dibatalkan.", "KantinKu", JOptionPane.INFORMATION_MESSAGE);
+        });
+
+        progressDialog.addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override
+            public void windowClosing(java.awt.event.WindowEvent e) {
+                isCancelled.set(true);
+                job.cancel();
+                progressDialog.dispose();
+            }
+        });
+
+        content.add(lblStatus, BorderLayout.NORTH);
+        content.add(progressBar, BorderLayout.CENTER);
+        JPanel btnPanel = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0));
+        btnPanel.setOpaque(false);
+        btnPanel.add(btnCancel);
+        content.add(btnPanel, BorderLayout.SOUTH);
+
+        progressDialog.setContentPane(content);
+
+        SwingWorker<Boolean, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Boolean doInBackground() throws Exception {
+                job.print();
+                return true;
+            }
+
+            @Override
+            protected void done() {
+                if (!isCancelled.get()) {
+                    progressDialog.dispose();
+                    try {
+                        get();
+                        parentDialog.dispose();
+                        JOptionPane.showMessageDialog(KantinKuPembeliView.this,
+                                "Terima kasih telah berbelanja!\nSilakan tunggu pesanan siap.",
+                                "KantinKu", JOptionPane.INFORMATION_MESSAGE);
+                        resetSesiPembeliKeAwal();
+                    } catch (Exception ex) {
+                        if (!isCancelled.get()) {
+                            JOptionPane.showMessageDialog(parentDialog,
+                                    "Pencetakan dibatalkan atau gagal: " + ex.getMessage(),
+                                    "Pencetakan", JOptionPane.WARNING_MESSAGE);
+                        }
+                    }
+                }
+            }
+        };
+
+        worker.execute();
+        progressDialog.setVisible(true);
+    }
+
+    private void simpanBerkasStruk(Pesanan p) {
+        if (p == null) return;
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Simpan Struk Pesanan");
+        String defaultFileName = "Struk-" + p.id.replaceAll("[^a-zA-Z0-9-]", "") + ".txt";
+        chooser.setSelectedFile(new File(defaultFileName));
+        int pilihan = chooser.showSaveDialog(this);
+        if (pilihan == JFileChooser.APPROVE_OPTION) {
+            File target = chooser.getSelectedFile();
+            try (java.io.FileWriter writer = new java.io.FileWriter(target)) {
+                writer.write(controller.buatStruk(p));
+                JOptionPane.showMessageDialog(this,
+                        "Terima kasih telah berbelanja!\nSilakan tunggu pesanan siap.",
+                        "KantinKu", JOptionPane.INFORMATION_MESSAGE);
+                resetSesiPembeliKeAwal();
+            } catch (IOException ex) {
+                JOptionPane.showMessageDialog(this, "Gagal menyimpan berkas struk: " + ex.getMessage(),
+                        "Kesalahan Penyimpanan", JOptionPane.ERROR_MESSAGE);
+            }
+        }
+    }
+
+    private void resetSesiPembeliKeAwal() {
+        pesananAktifPembeli = null;
+        pembeliAktif = "";
+        hpPembeliAktif = "";
+        bersihkanInputPembayaran();
+        keranjang.kosongkan();
+        if (lblBadgeKeranjang != null) {
+            lblBadgeKeranjang.setText(" 0 ");
+        }
+        updateKeranjangTampilan();
+        updateRingkasanTampilan();
+        updatePesananSayaTampilan();
+        if (tabbedPane != null) {
+            tabbedPane.setSelectedIndex(0); // Kembali ke Beranda (dashboard awal)
+        }
+    }
+
+    private void bersihkanInputPembayaran() {
+        if (txtNamaPembeli != null) txtNamaPembeli.setText("");
+        if (txtHpPembeli != null) txtHpPembeli.setText("");
+        for (ItemKeranjang item : keranjang.getListItems()) {
+            item.setCatatan("");
+        }
     }
 
     private JPanel createPesananSayaPanel() {
@@ -1870,8 +2086,10 @@ public class KantinKuPembeliView extends JFrame {
         inner.add(kanan, BorderLayout.EAST);
         box.add(inner);
 
-        JLabel lblIsi = new JLabel("<html>" + p.rincian.replace("&", "&amp;").replace("<", "&lt;")
-                .replace(">", "&gt;").replace("\n", "<br>")
+        String catatanHtml = p.shouldDisplayOrderCatatan()
+                ? "<br><i>Catatan: " + esc(p.getCatatan()) + "</i>" : "";
+        JLabel lblIsi = new JLabel("<html>" + formatDetailPesananHtml(p)
+                + catatanHtml
                 + "<br>Total: Rp " + String.format("%,d", p.total) + " · " + p.metode + "</html>");
         lblIsi.setFont(new Font("SansSerif", Font.PLAIN, 12));
         lblIsi.setForeground(COLOR_TEXT_MUTED);
@@ -1897,7 +2115,27 @@ public class KantinKuPembeliView extends JFrame {
     }
 
     private static String esc(String t) {
+        if (t == null) return "";
         return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    private static String formatDetailPesananHtml(Pesanan p) {
+        List<DetailPesanan> details = p.getDetails();
+        if (details == null || details.isEmpty()) {
+            return esc(p.rincian).replace("\n", "<br>");
+        }
+        StringBuilder html = new StringBuilder();
+        for (int i = 0; i < details.size(); i++) {
+            if (i > 0) html.append("<br>");
+            DetailPesanan d = details.get(i);
+            html.append(esc(d.getMenuName())).append(" x").append(d.getQuantity())
+                    .append(" (Rp ").append(String.format("%,d", d.getSubtotal())).append(")");
+            if (d.getNote() != null && !d.getNote().isBlank()) {
+                html.append("<br>&nbsp;&nbsp;<font color='#C2410C'><i>Catatan: ")
+                        .append(esc(d.getNote().trim())).append("</i></font>");
+            }
+        }
+        return html.toString();
     }
 
     private String labelStatusPembeli(String status) {
@@ -1906,6 +2144,7 @@ public class KantinKuPembeliView extends JFrame {
         if (status.equalsIgnoreCase("Diproses")) return "Telah dikonfirmasi · Sedang diproses";
         if (status.equalsIgnoreCase("Siap Diambil")) return "Siap diambil";
         if (status.equalsIgnoreCase("Selesai")) return "Pesanan selesai";
+        if (status.equalsIgnoreCase("Dibatalkan") || status.equalsIgnoreCase("Ditolak")) return "Pesanan dibatalkan/ditolak";
         return status;
     }
 
@@ -1914,7 +2153,7 @@ public class KantinKuPembeliView extends JFrame {
         if (pesananAktifPembeli != null) {
             try {
                 Pesanan terbaru = controller.cariPesanan(pesananAktifPembeli.id);
-                if (terbaru != null) pesananAktifPembeli = terbaru;
+                pesananAktifPembeli = terbaru;
             } catch (IOException ex) {
                 System.err.println("Status pesanan belum dapat disinkronkan: " + ex.getMessage());
             }
@@ -1960,12 +2199,35 @@ public class KantinKuPembeliView extends JFrame {
             card.add(Box.createVerticalStrut(8));
             card.add(status);
             card.add(Box.createVerticalStrut(10));
-            for (String item : pesanan.rincian.split("\n")) {
-                if (item.isBlank()) continue;
-                JLabel detail = new JLabel(item);
-                detail.setFont(new Font("SansSerif", Font.PLAIN, 12));
-                detail.setForeground(COLOR_TEXT_MUTED);
-                card.add(detail);
+            if (pesanan.getDetails() != null && !pesanan.getDetails().isEmpty()) {
+                for (DetailPesanan d : pesanan.getDetails()) {
+                    JLabel detail = new JLabel(d.getMenuName() + " x" + d.getQuantity()
+                            + " (Rp " + String.format("%,d", d.getSubtotal()) + ")");
+                    detail.setFont(new Font("SansSerif", Font.PLAIN, 12));
+                    detail.setForeground(COLOR_TEXT_MUTED);
+                    card.add(detail);
+                    if (d.getNote() != null && !d.getNote().isBlank()) {
+                        JLabel itemNote = new JLabel("   Catatan: " + d.getNote().trim());
+                        itemNote.setFont(new Font("SansSerif", Font.ITALIC, 12));
+                        itemNote.setForeground(COLOR_TERRACOTTA);
+                        card.add(itemNote);
+                    }
+                }
+            } else {
+                for (String item : pesanan.rincian.split("\n")) {
+                    if (item.isBlank()) continue;
+                    JLabel detail = new JLabel(item);
+                    detail.setFont(new Font("SansSerif", Font.PLAIN, 12));
+                    detail.setForeground(COLOR_TEXT_MUTED);
+                    card.add(detail);
+                }
+            }
+            if (pesanan.shouldDisplayOrderCatatan()) {
+                JLabel note = new JLabel("Catatan: " + pesanan.getCatatan());
+                note.setFont(new Font("SansSerif", Font.ITALIC, 12));
+                note.setForeground(COLOR_TERRACOTTA);
+                card.add(Box.createVerticalStrut(4));
+                card.add(note);
             }
             JLabel total = new JLabel("Total: Rp " + String.format("%,d", pesanan.total)
                     + "  ·  " + pesanan.metode);
@@ -1975,11 +2237,21 @@ public class KantinKuPembeliView extends JFrame {
             card.add(total);
             card.add(Box.createVerticalStrut(16));
 
+            JPanel actionGroup = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+            actionGroup.setOpaque(false);
+            actionGroup.setAlignmentX(Component.LEFT_ALIGNMENT);
+
             JButton printReceipt = new JButton("Cetak struk");
             styleButton(printReceipt, COLOR_TERRACOTTA, Color.WHITE);
-            printReceipt.setAlignmentX(Component.LEFT_ALIGNMENT);
             printReceipt.addActionListener(event -> tampilkanStruk(pesananAktifPembeli));
-            card.add(printReceipt);
+
+            JButton btnSimpanStruk = new JButton("Simpan file struk");
+            styleButton(btnSimpanStruk, new Color(74, 94, 82), Color.WHITE);
+            btnSimpanStruk.addActionListener(event -> simpanBerkasStruk(pesananAktifPembeli));
+
+            actionGroup.add(printReceipt);
+            actionGroup.add(btnSimpanStruk);
+            card.add(actionGroup);
         }
         card.setMaximumSize(new Dimension(Integer.MAX_VALUE, card.getPreferredSize().height));
         panelPesananSayaContainer.add(card);
@@ -2250,9 +2522,15 @@ public class KantinKuPembeliView extends JFrame {
             for (int i = 0; i < items.size(); i++) {
                 ItemKeranjang item = items.get(i);
 
+                JPanel itemBlock = new JPanel();
+                itemBlock.setLayout(new BoxLayout(itemBlock, BoxLayout.Y_AXIS));
+                itemBlock.setBackground(COLOR_CARD_BG);
+                itemBlock.setBorder(new EmptyBorder(8, 0, 10, 0));
+                itemBlock.setAlignmentX(Component.LEFT_ALIGNMENT);
+
                 JPanel row = new JPanel(new BorderLayout());
                 row.setBackground(COLOR_CARD_BG);
-                row.setBorder(new EmptyBorder(8, 0, 8, 0));
+                row.setAlignmentX(Component.LEFT_ALIGNMENT);
 
                 JPanel left = new JPanel();
                 left.setLayout(new BoxLayout(left, BoxLayout.Y_AXIS));
@@ -2275,8 +2553,28 @@ public class KantinKuPembeliView extends JFrame {
 
                 row.add(left, BorderLayout.WEST);
                 row.add(lblPrice, BorderLayout.EAST);
+                row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
 
-                panelRingkasanPesanan.add(row);
+                JPanel noteRow = new JPanel(new BorderLayout(8, 0));
+                noteRow.setBackground(COLOR_CARD_BG);
+                noteRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+                noteRow.setBorder(new EmptyBorder(6, 0, 0, 0));
+                noteRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
+
+                JLabel lblNote = new JLabel("Catatan:");
+                lblNote.setFont(new Font("SansSerif", Font.PLAIN, 12));
+                lblNote.setForeground(COLOR_TEXT_MUTED);
+
+                JTextField txtItemNote = createItemNoteField(item);
+
+                noteRow.add(lblNote, BorderLayout.WEST);
+                noteRow.add(txtItemNote, BorderLayout.CENTER);
+
+                itemBlock.add(row);
+                itemBlock.add(noteRow);
+                itemBlock.setMaximumSize(new Dimension(Integer.MAX_VALUE, itemBlock.getPreferredSize().height));
+
+                panelRingkasanPesanan.add(itemBlock);
                 if (i < items.size() - 1) {
                     panelRingkasanPesanan.add(new JSeparator(JSeparator.HORIZONTAL));
                 }
@@ -2289,6 +2587,36 @@ public class KantinKuPembeliView extends JFrame {
 
         panelRingkasanPesanan.revalidate();
         panelRingkasanPesanan.repaint();
+    }
+
+    private JTextField createItemNoteField(ItemKeranjang item) {
+        String placeholder = "Catatan untuk " + item.getMenu().getNama() + " (opsional)";
+        JTextField field = new JTextField(item.getCatatan()) {
+            @Override
+            protected void paintComponent(Graphics g) {
+                super.paintComponent(g);
+                if (getText().isEmpty()) {
+                    g.setColor(COLOR_TEXT_MUTED);
+                    g.setFont(getFont());
+                    g.drawString(placeholder, getInsets().left,
+                            getHeight() / 2 + getFontMetrics(getFont()).getAscent() / 2 - 2);
+                }
+            }
+        };
+        field.setFont(new Font("SansSerif", Font.PLAIN, 12));
+        field.setForeground(COLOR_PRIMARY_DARK);
+        field.setBackground(new Color(252, 250, 247));
+        field.setPreferredSize(new Dimension(0, 32));
+        field.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(225, 215, 205), 1),
+                new EmptyBorder(4, 10, 4, 10)
+        ));
+        field.getDocument().addDocumentListener(new DocumentListener() {
+            @Override public void insertUpdate(DocumentEvent e) { item.setCatatan(field.getText()); }
+            @Override public void removeUpdate(DocumentEvent e) { item.setCatatan(field.getText()); }
+            @Override public void changedUpdate(DocumentEvent e) { item.setCatatan(field.getText()); }
+        });
+        return field;
     }
 
     private void styleCounterButton(JButton btn) {
@@ -2321,26 +2649,29 @@ public class KantinKuPembeliView extends JFrame {
     }
 
     private ImageIcon loadMenuImage(String fileName) {
-        URL imgURL = getClass().getClassLoader().getResource("images/" + fileName);
-        if (imgURL != null) {
-            return new ImageIcon(imgURL);
-        }
-
-        String[] paths = {
-            "src/images/" + fileName,
-            "images/" + fileName,
-            "KantinKuApp/src/images/" + fileName,
-            "KantinKuApp/images/" + fileName,
-            fileName
-        };
-
-        for (String path : paths) {
-            File file = new File(path);
-            if (file.exists()) {
-                return new ImageIcon(file.getAbsolutePath());
+        if (fileName == null || fileName.isBlank()) return null;
+        return imageCache.computeIfAbsent(fileName, name -> {
+            URL imgURL = getClass().getClassLoader().getResource("images/" + name);
+            if (imgURL != null) {
+                return new ImageIcon(imgURL);
             }
-        }
-        return null;
+
+            String[] paths = {
+                "src/images/" + name,
+                "images/" + name,
+                "KantinKuApp/src/images/" + name,
+                "KantinKuApp/images/" + name,
+                name
+            };
+
+            for (String path : paths) {
+                File file = new File(path);
+                if (file.exists()) {
+                    return new ImageIcon(file.getAbsolutePath());
+                }
+            }
+            return null;
+        });
     }
 
     private void hapusItemKeranjang(int row) {

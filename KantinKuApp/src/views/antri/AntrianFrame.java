@@ -37,6 +37,18 @@ public final class AntrianFrame extends JFrame {
     private final Timer refreshTimer;
     private final AntrianController controller;
     private long lastOrderMarker = Long.MIN_VALUE;
+    private static AntrianFrame instance;
+
+    public static synchronized void bukaJendelaAntrian() {
+        if (instance == null || !instance.isDisplayable()) {
+            instance = new AntrianFrame(new AntrianController());
+            instance.setVisible(true);
+        } else {
+            instance.setVisible(true);
+            instance.toFront();
+            instance.requestFocus();
+        }
+    }
 
     public AntrianFrame() {
         this(new AntrianController());
@@ -66,9 +78,13 @@ public final class AntrianFrame extends JFrame {
 
         refreshQueue();
         refreshTimer = new Timer(1500, event -> {
-            long marker = controller.penandaPesanan();
-            if (marker != lastOrderMarker) {
-                refreshQueue();
+            try {
+                long marker = controller.penandaPesanan();
+                if (marker != lastOrderMarker) {
+                    refreshQueue();
+                }
+            } catch (Exception ex) {
+                // Hindari crash timer tak tertangkap di EDT saat koneksi database terputus
             }
         });
         refreshTimer.start();
@@ -76,6 +92,11 @@ public final class AntrianFrame extends JFrame {
             @Override
             public void windowClosed(java.awt.event.WindowEvent event) {
                 refreshTimer.stop();
+                synchronized (AntrianFrame.class) {
+                    if (instance == AntrianFrame.this) {
+                        instance = null;
+                    }
+                }
             }
         });
     }
@@ -153,7 +174,6 @@ public final class AntrianFrame extends JFrame {
                 BorderFactory.createLineBorder(BORDER),
                 new EmptyBorder(15, 17, 15, 17)));
         card.setAlignmentX(Component.LEFT_ALIGNMENT);
-        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 170));
 
         JPanel details = new JPanel();
         details.setOpaque(false);
@@ -192,6 +212,7 @@ public final class AntrianFrame extends JFrame {
         progressPanel.add(Box.createVerticalStrut(10));
         progressPanel.add(progress);
         card.add(progressPanel, BorderLayout.EAST);
+        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, card.getPreferredSize().height));
         return card;
     }
 

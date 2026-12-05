@@ -18,6 +18,7 @@ public final class Pesanan {
     private String sellerId;
     private List<DetailPesanan> details = new ArrayList<>();
     private Pembayaran payment;
+    private String catatan = "";
 
     public Pesanan(String id, String nama, String metode, int total, String status, String rincian) {
         this(id, nama, metode, total, status, rincian, "", sekarang());
@@ -61,6 +62,38 @@ public final class Pesanan {
     }
     public Pembayaran getPayment() { return payment; }
     public void setPayment(Pembayaran payment) { this.payment = payment; }
+    public String getCatatan() { return catatan == null ? "" : catatan; }
+    public void setCatatan(String catatan) { this.catatan = catatan == null ? "" : catatan; }
+
+    public String buildDetailNotesSummary() {
+        return buildDetailNotesSummary(details);
+    }
+
+    public static String buildDetailNotesSummary(List<DetailPesanan> detailList) {
+        if (detailList == null || detailList.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (DetailPesanan d : detailList) {
+            if (d == null || d.getNote() == null || d.getNote().isBlank()) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append("; ");
+            }
+            sb.append(d.getMenuName()).append(": ").append(d.getNote().trim());
+        }
+        return sb.toString();
+    }
+
+    public boolean shouldDisplayOrderCatatan() {
+        String orderNote = getCatatan().trim();
+        if (orderNote.isEmpty()) {
+            return false;
+        }
+        String summary = buildDetailNotesSummary();
+        return summary.isEmpty() || !orderNote.equals(summary);
+    }
 
     private static String sekarang() {
         return LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));

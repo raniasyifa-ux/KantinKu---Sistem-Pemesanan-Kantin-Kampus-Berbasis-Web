@@ -29,11 +29,13 @@ public final class UserDAOImpl {
 
     public Account findSeller(String usernameOrEmail) throws IOException {
         String sql = "SELECT id_user, username, email, password, role FROM users "
-                + "WHERE role = 'penjual' AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)) LIMIT 1";
+                + "WHERE role = 'penjual' AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)) "
+                + "ORDER BY CASE WHEN LOWER(username) = LOWER(?) THEN 0 ELSE 1 END, id_user LIMIT 1";
         try (Connection connection = DatabaseConnection.getConnection();
                 PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, usernameOrEmail);
             statement.setString(2, usernameOrEmail);
+            statement.setString(3, usernameOrEmail);
             try (ResultSet results = statement.executeQuery()) {
                 return results.next() ? readAccount(results) : null;
             }
@@ -79,7 +81,7 @@ public final class UserDAOImpl {
             statement.setString(1, passwordHash);
             statement.setString(2, email);
             if (statement.executeUpdate() == 0) {
-                throw new IOException("Akun penjual dengan email tersebut tidak ditemukan.");
+                throw new IOException("Akun penjual tidak ditemukan atau tidak dapat diperbarui.");
             }
         } catch (SQLException exception) {
             throw new IOException("Password akun penjual tidak dapat diperbarui di MySQL.", exception);

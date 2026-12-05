@@ -23,6 +23,9 @@ public final class SellerAuthService {
     }
 
     public void register(String username, String email, char[] password) throws IOException {
+        if (username == null || email == null || password == null) {
+            throw new IllegalArgumentException("Data registrasi tidak boleh kosong.");
+        }
         String cleanUsername = username.strip();
         String cleanEmail = email.trim().toLowerCase(Locale.ROOT);
         validateUsername(cleanUsername);
@@ -36,6 +39,9 @@ public final class SellerAuthService {
     }
 
     public void resetPassword(String email, char[] newPassword) throws IOException {
+        if (email == null || newPassword == null) {
+            throw new IllegalArgumentException("Email dan password baru wajib diisi.");
+        }
         String cleanEmail = email.trim().toLowerCase(Locale.ROOT);
         validateEmail(cleanEmail);
         validatePassword(newPassword);
@@ -67,17 +73,23 @@ public final class SellerAuthService {
     }
 
     private static void validatePassword(char[] password) {
+        if (password == null || password.length < 8) {
+            throw new IllegalArgumentException(
+                    "Password minimal 8 karakter dan harus mengandung huruf serta angka.");
+        }
         boolean hasLetter = false;
         boolean hasDigit = false;
-        boolean valid = password.length >= 8;
         for (char character : password) {
-            boolean letter = isAsciiLetter(character);
-            boolean digit = isAsciiDigit(character);
-            hasLetter |= letter;
-            hasDigit |= digit;
-            valid &= letter || digit;
+            if (Character.isWhitespace(character)) {
+                throw new IllegalArgumentException("Password tidak boleh mengandung spasi.");
+            }
+            if (isAsciiLetter(character)) {
+                hasLetter = true;
+            } else if (isAsciiDigit(character)) {
+                hasDigit = true;
+            }
         }
-        if (!valid || !hasLetter || !hasDigit) {
+        if (!hasLetter || !hasDigit) {
             throw new IllegalArgumentException(
                     "Password minimal 8 karakter dan harus mengandung huruf serta angka.");
         }

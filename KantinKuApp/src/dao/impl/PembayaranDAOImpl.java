@@ -139,6 +139,29 @@ public final class PembayaranDAOImpl {
         historyRepository.add(connection, orderId, nextStatus);
     }
 
+    void markReadyForPickup(Connection connection, int orderId) throws SQLException {
+        markAcceptedForProcessing(connection, orderId);
+    }
+
+    void markCompleted(Connection connection, int orderId) throws SQLException {
+        try (PreparedStatement update = connection.prepareStatement(
+                "UPDATE pembayaran SET status_pembayaran = 'Berhasil' WHERE id_pemesanan = ?")) {
+            update.setInt(1, orderId);
+            update.executeUpdate();
+        }
+        historyRepository.add(connection, orderId, "Berhasil");
+    }
+
+    void updateStatusForOrder(Connection connection, int orderId, String status) throws SQLException {
+        try (PreparedStatement update = connection.prepareStatement(
+                "UPDATE pembayaran SET status_pembayaran = ? WHERE id_pemesanan = ?")) {
+            update.setString(1, status);
+            update.setInt(2, orderId);
+            update.executeUpdate();
+        }
+        historyRepository.add(connection, orderId, status);
+    }
+
     private static String bankFromMethod(String method) {
         if (method == null) {
             return "";

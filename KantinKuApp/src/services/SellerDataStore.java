@@ -3,6 +3,7 @@ package services;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import dao.impl.MenuDAOImpl;
 import models.MenuItem;
@@ -31,8 +32,9 @@ public final class SellerDataStore {
     }
 
     public MenuItem findById(String id) {
+        if (id == null) return null;
         for (MenuItem item : getCatalog()) {
-            if (item.getId().equals(id)) {
+            if (item != null && Objects.equals(item.getId(), id)) {
                 return item;
             }
         }
@@ -40,14 +42,17 @@ public final class SellerDataStore {
     }
 
     public void addMenu(MenuItem item) throws IOException {
+        if (item == null) return;
         catalogRepository.add(item);
         catalog.add(item);
     }
 
     public void updateMenu(MenuItem updated) throws IOException {
+        if (updated == null) return;
         catalogRepository.update(updated);
         for (int index = 0; index < catalog.size(); index++) {
-            if (catalog.get(index).getId().equals(updated.getId())) {
+            MenuItem item = catalog.get(index);
+            if (item != null && Objects.equals(item.getId(), updated.getId())) {
                 catalog.set(index, updated);
                 return;
             }
@@ -56,9 +61,10 @@ public final class SellerDataStore {
     }
 
     public void setActive(String id, boolean active) throws IOException {
+        if (id == null) return;
         catalogRepository.setActive(id, active);
         for (MenuItem item : catalog) {
-            if (item.getId().equals(id)) {
+            if (item != null && Objects.equals(item.getId(), id)) {
                 item.setActive(active);
                 return;
             }
@@ -66,8 +72,9 @@ public final class SellerDataStore {
     }
 
     public void removeMenu(String id) throws IOException {
+        if (id == null) return;
         catalogRepository.delete(id);
-        catalog.removeIf(item -> item.getId().equals(id));
+        catalog.removeIf(item -> item != null && Objects.equals(item.getId(), id));
     }
 
     public void saveMenu(MenuItem item) throws IOException {
@@ -75,7 +82,7 @@ public final class SellerDataStore {
     }
 
     public static MenuItem newMenu(String name, String description, int price, String category) {
-        String imageName = category.equals("Makanan") ? "PEMPEK.jpeg" : "ES TEH.jpeg";
+        String imageName = "Makanan".equalsIgnoreCase(category) ? "PEMPEK.jpeg" : "ES TEH.jpeg";
         return newMenu(name, description, price, category, imageName);
     }
 

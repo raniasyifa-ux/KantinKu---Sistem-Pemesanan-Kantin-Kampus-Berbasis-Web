@@ -31,6 +31,7 @@ CREATE TABLE `detail_pemesanan` (
   `id_pemesanan` int(11) NOT NULL,
   `nama_pembeli` varchar(100) NOT NULL,
   `no_hp_pembeli` varchar(20) DEFAULT NULL,
+  `catatan` text DEFAULT NULL,
   `tanggal_pemesanan` datetime NOT NULL DEFAULT current_timestamp(),
   `status` varchar(50) NOT NULL DEFAULT 'Menunggu konfirmasi',
   `total_jumlah` decimal(12,2) NOT NULL DEFAULT 0.00,
@@ -100,7 +101,8 @@ CREATE TABLE `order_item` (
   `menu_id` int(11) NOT NULL,
   `jumlah` int(11) NOT NULL,
   `harga_satuan` decimal(10,2) NOT NULL,
-  `subtotal` decimal(12,2) NOT NULL
+  `subtotal` decimal(12,2) NOT NULL,
+  `catatan` text DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 --
@@ -196,9 +198,9 @@ CREATE TABLE `users` (
 --
 
 INSERT INTO `users` (`id_user`, `username`, `email`, `password`, `role`, `created_at`) VALUES
-(13, 'raniapku0@gmail.com', 'ransyff', '$2y$10$cPRobGj/z3ZfubJLBr1vTOE0CQWAtnTXY/.6/6hcNeS98IHEslhqG', 'penjual', '2026-10-22 16:49:52'),
-(16, 'kantin@gmail.com', 'tokoKami', '$2y$10$mTddxAnmzfCHUirXIW2Mf.uP47iEgdLj2HFHD.4Z3NCd4hv.3z3Ei', 'penjual', '2026-11-06 01:07:54'),
-(17, 'eng@gmail.com', 'tokoEng', '$2y$10$4xg6s65ZSm7IWWHb2JIJZeq0jhfvPIcLB9uUWM/W4TBd.eeDUbKl6', 'penjual', '2026-11-06 01:51:56');
+(13, 'ransyff', 'raniapku0@gmail.com', '$2y$10$cPRobGj/z3ZfubJLBr1vTOE0CQWAtnTXY/.6/6hcNeS98IHEslhqG', 'penjual', '2026-10-22 16:49:52'),
+(16, 'tokoKami', 'kantin@gmail.com', '$2y$10$mTddxAnmzfCHUirXIW2Mf.uP47iEgdLj2HFHD.4Z3NCd4hv.3z3Ei', 'penjual', '2026-11-06 01:07:54'),
+(17, 'tokoEng', 'eng@gmail.com', '$2y$10$4xg6s65ZSm7IWWHb2JIJZeq0jhfvPIcLB9uUWM/W4TBd.eeDUbKl6', 'penjual', '2026-11-06 01:51:56');
 
 --
 -- Indexes for dumped tables
@@ -329,6 +331,35 @@ ALTER TABLE `riwayat_status_pembayaran`
 --
 ALTER TABLE `riwayat_status_pesanan`
   ADD CONSTRAINT `fk_riwayat_pesanan` FOREIGN KEY (`id_pemesanan`) REFERENCES `detail_pemesanan` (`id_pemesanan`) ON DELETE CASCADE ON UPDATE CASCADE;
+
+DROP TRIGGER IF EXISTS `trg_order_item_sync_catatan`;
+CREATE TRIGGER `trg_order_item_sync_catatan` AFTER INSERT ON `order_item` FOR EACH ROW
+UPDATE `detail_pemesanan` `d`
+SET `d`.`catatan` = (
+    SELECT GROUP_CONCAT(CONCAT(`m`.`nama`, ': ', TRIM(`oi`.`catatan`)) ORDER BY `oi`.`id_order_item` SEPARATOR '; ')
+    FROM `order_item` `oi`
+    JOIN `menu` `m` ON `m`.`id_menu` = `oi`.`menu_id`
+    WHERE `oi`.`id_pemesanan` = NEW.`id_pemesanan`
+      AND `oi`.`catatan` IS NOT NULL
+      AND TRIM(`oi`.`catatan`) <> ''
+)
+WHERE `d`.`id_pemesanan` = NEW.`id_pemesanan`
+  AND NEW.`catatan` IS NOT NULL
+  AND TRIM(NEW.`catatan`) <> ''
+  AND (
+      `d`.`catatan` IS NULL
+      OR TRIM(`d`.`catatan`) = ''
+      OR EXISTS (
+          SELECT 1
+          FROM `order_item` `oi_prev`
+          JOIN `menu` `m_prev` ON `m_prev`.`id_menu` = `oi_prev`.`menu_id`
+          WHERE `oi_prev`.`id_pemesanan` = NEW.`id_pemesanan`
+            AND `oi_prev`.`id_order_item` <> NEW.`id_order_item`
+            AND `oi_prev`.`catatan` IS NOT NULL
+            AND TRIM(`oi_prev`.`catatan`) <> ''
+            AND `d`.`catatan` LIKE CONCAT('%', `m_prev`.`nama`, ': ', TRIM(`oi_prev`.`catatan`), '%')
+      )
+  );
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;

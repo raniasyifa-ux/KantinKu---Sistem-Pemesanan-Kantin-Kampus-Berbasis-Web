@@ -131,9 +131,11 @@ public final class MenuDAOImpl {
     String decreaseStock(Connection connection, Map<String, Integer> requests) throws SQLException, IOException {
         String lockSql = "SELECT nama, aktif, stok FROM menu WHERE id_menu = ? FOR UPDATE";
         String updateSql = "UPDATE menu SET stok = stok - ? WHERE id_menu = ? AND stok >= ?";
+        List<Map.Entry<String, Integer>> sortedRequests = new ArrayList<>(requests.entrySet());
+        sortedRequests.sort(java.util.Comparator.comparingInt(e -> safeMenuId(e.getKey())));
         try (PreparedStatement lock = connection.prepareStatement(lockSql);
                 PreparedStatement update = connection.prepareStatement(updateSql)) {
-            for (Map.Entry<String, Integer> request : requests.entrySet()) {
+            for (Map.Entry<String, Integer> request : sortedRequests) {
                 int id = parseMenuId(request.getKey());
                 Integer quantity = request.getValue();
                 if (quantity == null || quantity <= 0) {
@@ -162,6 +164,42 @@ public final class MenuDAOImpl {
             }
         }
         return null;
+    }
+
+    public void restoreStock(Connection connection, Map<String, Integer> items) throws SQLException, IOException {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        List<Map.Entry<String, Integer>> sorted = new ArrayList<>(items.entrySet());
+        sorted.sort(java.util.Comparator.comparingInt(e -> safeMenuId(e.getKey())));
+        String updateSql = "UPDATE menu SET stok = stok + ? WHERE id_menu = ?";
+        try (PreparedStatement update = connection.prepareStatement(updateSql)) {
+            for (Map.Entry<String, Integer> entry : sorted) {
+                int id = parseMenuId(entry.getKey());
+                Integer quantity = entry.getValue();
+                if (quantity != null && quantity > 0) {
+                    update.setInt(1, quantity);
+                    update.setInt(2, id);
+                    update.executeUpdate();
+                }
+            }
+        }
+    }
+
+    public void restoreStock(Map<String, Integer> items) throws IOException {
+        try (Connection connection = DatabaseConnection.getConnection()) {
+            restoreStock(connection, items);
+        } catch (SQLException exception) {
+            throw new IOException("Stok menu tidak dapat dikembalikan ke MySQL.", exception);
+        }
+    }
+
+    private static int safeMenuId(String id) {
+        try {
+            return Integer.parseInt(id);
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     private static MenuItem readMenuItem(ResultSet results) throws SQLException {

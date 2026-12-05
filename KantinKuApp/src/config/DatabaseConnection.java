@@ -35,8 +35,9 @@ public final class DatabaseConnection {
             if (!connection.isValid(5)) {
                 throw new SQLException("Koneksi MySQL gagal melewati pemeriksaan validitas.");
             }
-            if (!"db_kantinkudesktop".equalsIgnoreCase(connection.getCatalog())) {
-                throw new SQLException("Koneksi aktif bukan ke database db_kantinkudesktop.");
+            String catalog = connection.getCatalog();
+            if (catalog == null || catalog.isBlank()) {
+                throw new SQLException("Koneksi aktif tidak memiliki database yang dipilih.");
             }
         }
     }

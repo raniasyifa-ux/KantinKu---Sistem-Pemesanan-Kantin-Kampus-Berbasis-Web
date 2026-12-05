@@ -3,6 +3,7 @@ package services;
 import config.AppConfig;
 import java.io.IOException;
 import java.nio.file.Path;
+import models.DetailPesanan;
 import models.Pesanan;
 import dao.impl.StrukRepository;
 import java.util.regex.Matcher;
@@ -27,15 +28,29 @@ public final class Struk {
         kiriKanan(sb, "Pembeli", p.nama);
         if (p.hp != null && !p.hp.isBlank()) kiriKanan(sb, "No. HP", p.hp);
         kiriKanan(sb, "Pembayaran", p.metode);
+        if (p.shouldDisplayOrderCatatan()) {
+            sb.append("Catatan: ").append(p.getCatatan().trim()).append('\n');
+        }
         garis(sb, '-');
-        for (String baris : p.rincian.split("\n")) {
-            if (baris.isBlank()) continue;
-            Matcher m = BARIS_ITEM.matcher(baris.trim());
-            if (m.matches()) {
-                sb.append(potong(m.group(1), LEBAR)).append('\n');
-                kiriKanan(sb, "  " + m.group(2) + " porsi", "Rp " + m.group(3));
-            } else {
-                sb.append(potong(baris.trim(), LEBAR)).append('\n');
+        if (p.getDetails() != null && !p.getDetails().isEmpty()) {
+            for (DetailPesanan detail : p.getDetails()) {
+                sb.append(potong(detail.getMenuName(), LEBAR)).append('\n');
+                kiriKanan(sb, "  " + detail.getQuantity() + " porsi",
+                        "Rp " + String.format("%,d", detail.getSubtotal()));
+                if (detail.getNote() != null && !detail.getNote().isBlank()) {
+                    sb.append("  Catatan: ").append(detail.getNote().trim()).append('\n');
+                }
+            }
+        } else {
+            for (String baris : p.rincian.split("\n")) {
+                if (baris.isBlank()) continue;
+                Matcher m = BARIS_ITEM.matcher(baris.trim());
+                if (m.matches()) {
+                    sb.append(potong(m.group(1), LEBAR)).append('\n');
+                    kiriKanan(sb, "  " + m.group(2) + " porsi", "Rp " + m.group(3));
+                } else {
+                    sb.append(potong(baris.trim(), LEBAR)).append('\n');
+                }
             }
         }
         garis(sb, '-');

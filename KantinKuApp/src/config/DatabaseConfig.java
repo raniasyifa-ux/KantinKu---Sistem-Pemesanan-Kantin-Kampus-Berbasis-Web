@@ -26,7 +26,10 @@ public final class DatabaseConfig {
     }
 
     public static char[] password() {
-        String password = System.getenv(PASSWORD_ENVIRONMENT_VARIABLE);
-        return password == null ? new char[0] : password.toCharArray();
+        String configured = System.getProperty("kantinku.mysql.password");
+        if (configured == null) {
+            configured = System.getenv(PASSWORD_ENVIRONMENT_VARIABLE);
+        }
+        return configured == null ? new char[0] : configured.toCharArray();
     }
 }

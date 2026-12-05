@@ -243,14 +243,7 @@ public class ComprehensiveSystemTest {
         SellerDataStore store = new SellerDataStore();
 
         if (testOrder != null && testOrder.id != null) {
-            // Restore stock of ordered item
-            for (DetailPesanan d : testOrder.getDetails()) {
-                MenuItem m = store.findById(d.getMenuId());
-                if (m != null) {
-                    m.setStock(m.getStock() + d.getQuantity());
-                    store.updateMenu(m);
-                }
-            }
+            // PesananDAOImpl.delete() already restores stock for non-cancelled orders.
             pesananDAO.delete(testOrder.id);
         }
 
