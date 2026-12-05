@@ -48,8 +48,12 @@ public final class SellerLoginFrame extends JFrame {
     private final JPasswordField registerPasswordField = new PromptPasswordField("Buat password", 24);
     private final JTextField resetEmailField = new PromptTextField("Email terdaftar", 24);
     private final JPasswordField resetPasswordField = new PromptPasswordField("Password baru", 24);
+    private final JPanel statusBanner = new JPanel(new BorderLayout(8, 0));
     private final JLabel statusMessage = new JLabel();
+    private final JButton statusCloseButton = createStatusCloseButton();
     private JPanel statusCard;
+    private Color statusCloseNormalColor = new Color(0x9E4B4B);
+    private Color statusCloseHoverColor = new Color(0x4A1515);
     private JButton registerButton;
     private JButton resetButton;
 
@@ -94,13 +98,22 @@ public final class SellerLoginFrame extends JFrame {
         pages.add(createLoginPage(), "login");
         pages.add(createRegisterPage(), "register");
         pages.add(createResetPage(), "reset");
-        statusMessage.setOpaque(true);
+        statusMessage.setOpaque(false);
         statusMessage.setForeground(TEXT);
         statusMessage.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
-        statusMessage.setBorder(BorderFactory.createEmptyBorder(12, 14, 12, 10));
-        statusMessage.setVisible(false);
+        statusMessage.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 0));
+
+        JPanel closeContainer = new JPanel(new BorderLayout());
+        closeContainer.setOpaque(false);
+        closeContainer.add(statusCloseButton, BorderLayout.NORTH);
+
+        statusBanner.setOpaque(true);
+        statusBanner.setVisible(false);
+        statusBanner.add(statusMessage, BorderLayout.CENTER);
+        statusBanner.add(closeContainer, BorderLayout.EAST);
+
         statusCard = card;
-        card.add(statusMessage, BorderLayout.NORTH);
+        card.add(statusBanner, BorderLayout.NORTH);
         card.add(pages, BorderLayout.CENTER);
 
         GridBagConstraints constraints = new GridBagConstraints();
@@ -313,11 +326,49 @@ public final class SellerLoginFrame extends JFrame {
         }
     }
 
-    private void showPage(String page, JButton defaultButton) {
-        statusMessage.setVisible(false);
+    private void hideMessage() {
+        statusBanner.setVisible(false);
         relayoutCard();
+    }
+
+    private void showPage(String page, JButton defaultButton) {
+        hideMessage();
         pageLayout.show(pages, page);
         getRootPane().setDefaultButton(defaultButton);
+    }
+
+    private JButton createStatusCloseButton() {
+        JButton button = new JButton("\u2715") {
+            @Override
+            protected void paintComponent(Graphics graphics) {
+                if (getModel().isRollover()) {
+                    Graphics2D g = (Graphics2D) graphics.create();
+                    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    g.setColor(new Color(0, 0, 0, 18));
+                    g.fillRoundRect(0, 0, getWidth(), getHeight(), 4, 4);
+                    g.dispose();
+                }
+                super.paintComponent(graphics);
+            }
+        };
+        button.setUI(new BasicButtonUI());
+        button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 12));
+        button.setForeground(statusCloseNormalColor);
+        button.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+        button.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 0));
+        button.setMargin(new Insets(0, 0, 0, 0));
+        button.setBorderPainted(false);
+        button.setContentAreaFilled(false);
+        button.setFocusPainted(false);
+        button.setOpaque(false);
+        button.setPreferredSize(new Dimension(20, 20));
+        button.setToolTipText("Tutup pemberitahuan");
+        button.addActionListener(event -> hideMessage());
+        button.getModel().addChangeListener(event -> {
+            boolean rollover = button.getModel().isRollover();
+            button.setForeground(rollover ? statusCloseHoverColor : statusCloseNormalColor);
+        });
+        return button;
     }
 
     private static JButton createPrimaryButton(String text) {
@@ -361,6 +412,7 @@ public final class SellerLoginFrame extends JFrame {
                         JOptionPane.ERROR_MESSAGE);
                 return;
             }
+            hideMessage();
             new SellerDashboardFrame(controller, accountName).setVisible(true);
             dispose();
         } catch (IOException exception) {
@@ -450,14 +502,18 @@ public final class SellerLoginFrame extends JFrame {
         Color accent = error
                 ? new Color(0xB44C4C)
                 : new Color(0x4D8054);
+        statusCloseNormalColor = error ? new Color(0x9E4B4B) : new Color(0x5A7D5E);
+        statusCloseHoverColor = error ? new Color(0x4A1515) : new Color(0x28422B);
+        statusCloseButton.setForeground(statusCloseNormalColor);
+
         statusMessage.setText("<html>" + message + "</html>");
-        statusMessage.setBackground(error
+        statusBanner.setBackground(error
                 ? new Color(0xFFF0EF)
                 : new Color(0xF0F7EF));
-        statusMessage.setBorder(BorderFactory.createCompoundBorder(
+        statusBanner.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 4, 0, 0, accent),
-                BorderFactory.createEmptyBorder(12, 10, 12, 10)));
-        statusMessage.setVisible(true);
+                BorderFactory.createEmptyBorder(10, 12, 10, 8)));
+        statusBanner.setVisible(true);
         relayoutCard();
         revalidate();
         repaint();

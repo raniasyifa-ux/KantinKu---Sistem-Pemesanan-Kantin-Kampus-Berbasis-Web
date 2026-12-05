@@ -4,6 +4,8 @@ import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Container;
+import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
@@ -14,11 +16,15 @@ import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.text.NumberFormat;
 import java.util.List;
+import java.util.Map;
+import models.DetailPesanan;
 import models.MenuItem;
 import models.Menu;
 import models.Pesanan;
@@ -26,6 +32,7 @@ import controllers.PenjualController;
 import java.util.Locale;
 import java.util.stream.Collectors;
 import util.JendelaUtil;
+import util.SearchFieldUtil;
 import views.antri.AntrianFrame;
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
@@ -35,6 +42,7 @@ import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.plaf.basic.BasicButtonUI;
 import javax.swing.JComboBox;
+import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
@@ -45,6 +53,7 @@ import javax.swing.JTextField;
 import javax.swing.SwingConstants;
 import javax.swing.Timer;
 import javax.swing.border.EmptyBorder;
+import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.text.AbstractDocument;
 import javax.swing.text.AttributeSet;
 import javax.swing.text.BadLocationException;
@@ -71,7 +80,9 @@ public final class SellerDashboardFrame extends JFrame {
     private final JPanel catalogResults = new JPanel();
     private final JTextField orderSearch = new PlaceholderTextField("Cari ID atau nama pembeli", 20);
     private final JComboBox<String> statusFilter = new JComboBox<>(
-            new String[]{"Semua Status", "Menunggu Konfirmasi", "Diproses", "Siap Diambil"});
+            new String[]{"Semua Status", "Menunggu konfirmasi", "Diproses", "Siap Diambil", "Ditolak"});
+    private final Map<String, ImageIcon> iconCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private File lastImageDirectory;
     private final JTextField catalogSearch = new PlaceholderTextField("Cari nama menu", 18);
     private final JComboBox<String> catalogCategory = new JComboBox<>(
             new String[]{"Semua Kategori", "Makanan", "Minuman"});
@@ -111,14 +122,18 @@ public final class SellerDashboardFrame extends JFrame {
 
         // Sinkronkan daftar dan angka ringkasan secara berkala saat dashboard terbuka.
         Timer orderRefreshTimer = new Timer(1500, event -> {
-            long penanda = controller.penandaPesanan();
-            if (penanda != lastOrderMarker) {
-                lastOrderMarker = penanda;
-                refreshOrders();
-            }
-            long katalog = controller.penandaKatalog();
-            if (katalog != lastCatalogMarker) {
-                refreshCatalog(); // stok berkurang saat pembeli memesan
+            try {
+                long penanda = controller.penandaPesanan();
+                if (penanda != lastOrderMarker) {
+                    lastOrderMarker = penanda;
+                    refreshOrders();
+                }
+                long katalog = controller.penandaKatalog();
+                if (katalog != lastCatalogMarker) {
+                    refreshCatalog(); // stok berkurang saat pembeli memesan
+                }
+            } catch (Exception ex) {
+                // Hindari crash timer tak tertangkap di EDT saat koneksi database terputus
             }
         });
         orderRefreshTimer.start();
@@ -146,7 +161,7 @@ public final class SellerDashboardFrame extends JFrame {
         links.setOpaque(false);
         links.add(createNavLink("Dashboard Toko", true));
         JButton queueLink = createNavLink("Lihat Antrian", false);
-        queueLink.addActionListener(event -> new AntrianFrame(new controllers.AntrianController()).setVisible(true));
+        queueLink.addActionListener(event -> views.antri.AntrianFrame.bukaJendelaAntrian());
         links.add(queueLink);
         navbar.add(links, BorderLayout.CENTER);
 
@@ -164,8 +179,13 @@ public final class SellerDashboardFrame extends JFrame {
                 BorderFactory.createLineBorder(PRIMARY, 2),
                 new EmptyBorder(7, 16, 7, 16)));
         logout.addActionListener(event -> {
-            dispose();
-            new SellerLoginFrame(controller).setVisible(true);
+            int answer = JOptionPane.showConfirmDialog(this,
+                    "Apakah Anda yakin ingin keluar dari akun toko?",
+                    "Konfirmasi Keluar", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+            if (answer == JOptionPane.YES_OPTION) {
+                dispose();
+                new SellerLoginFrame(controller).setVisible(true);
+            }
         });
         account.add(logout);
         navbar.add(account, BorderLayout.EAST);
@@ -327,9 +347,8 @@ public final class SellerDashboardFrame extends JFrame {
 
         JPanel filters = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         filters.setOpaque(false);
-        styleFilterField(orderSearch);
         styleFilterCombo(statusFilter);
-        filters.add(orderSearch);
+        filters.add(createSearchField(orderSearch, this::refreshOrders));
         filters.add(statusFilter);
         top.add(filters, BorderLayout.EAST);
         section.add(top, BorderLayout.NORTH);
@@ -365,10 +384,9 @@ public final class SellerDashboardFrame extends JFrame {
 
         JPanel filters = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         filters.setOpaque(false);
-        styleFilterField(historySearch);
         styleFilterCombo(historyPaymentFilter);
         historyPaymentFilter.setPreferredSize(new Dimension(205, 38));
-        filters.add(historySearch);
+        filters.add(createSearchField(historySearch, this::refreshOrders));
         filters.add(historyPaymentFilter);
         top.add(filters, BorderLayout.EAST);
         section.add(top, BorderLayout.NORTH);
@@ -384,11 +402,10 @@ public final class SellerDashboardFrame extends JFrame {
     private void refreshHistory(List<Pesanan> all) {
         String query = historySearch.getText().trim().toLowerCase(Locale.ROOT);
         List<Pesanan> selesai = all.stream()
-                .filter(p -> p.status.equalsIgnoreCase("Selesai"))
-                .filter(p -> (p.id + " " + p.nama).toLowerCase(Locale.ROOT).contains(query))
+                .filter(p -> p.status != null && p.status.equalsIgnoreCase("Selesai"))
+                .filter(p -> (p.id + " " + (p.nama == null ? "" : p.nama)).toLowerCase(Locale.ROOT).contains(query))
                 .filter(this::matchesHistoryPayment)
                 .collect(Collectors.toList());
-        java.util.Collections.reverse(selesai);
         long pendapatan = selesai.stream().mapToLong(p -> p.total).sum();
         historyResults.removeAll();
         if (selesai.isEmpty()) {
@@ -404,20 +421,26 @@ public final class SellerDashboardFrame extends JFrame {
                 JPanel details = new JPanel();
                 details.setOpaque(false);
                 details.setLayout(new BoxLayout(details, BoxLayout.Y_AXIS));
-                JLabel title = new JLabel(p.id + "  ·  " + p.nama);
+                JLabel title = new JLabel(p.id + "  ·  " + (p.nama == null ? "" : p.nama));
                 title.setForeground(TEXT);
                 title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
-                JLabel info = new JLabel("Pembayaran: " + p.metode + "  ·  " + p.waktu
-                        + (p.hp.isBlank() ? "" : "  ·  HP: " + p.hp));
+                JLabel info = new JLabel("Pembayaran: " + (p.metode == null ? "-" : p.metode) + "  ·  " + p.waktu
+                        + (p.hp == null || p.hp.isBlank() ? "" : "  ·  HP: " + p.hp));
                 info.setForeground(MUTED);
-                JLabel items = new JLabel("<html>" + p.rincian.replace("&", "&amp;").replace("<", "&lt;")
-                        .replace(">", "&gt;").replace("\n", "<br>") + "</html>");
+                JLabel items = new JLabel(formatOrderItemsHtml(p));
                 items.setForeground(TEXT);
                 details.add(title);
                 details.add(Box.createVerticalStrut(5));
                 details.add(info);
                 details.add(Box.createVerticalStrut(5));
                 details.add(items);
+                if (p.shouldDisplayOrderCatatan()) {
+                    JLabel noteLabel = new JLabel("Catatan: " + p.getCatatan());
+                    noteLabel.setFont(new Font(Font.SANS_SERIF, Font.ITALIC, 13));
+                    noteLabel.setForeground(new Color(175, 75, 25));
+                    details.add(Box.createVerticalStrut(4));
+                    details.add(noteLabel);
+                }
 
                 JPanel right = new JPanel(new GridBagLayout());
                 right.setOpaque(false);
@@ -449,8 +472,8 @@ public final class SellerDashboardFrame extends JFrame {
             }
         }
         historyResults.add(Box.createVerticalGlue());
-        historyCount.setText(selesai.size() + " pesanan selesai  ·  Total " + formatPrice((int) pendapatan));
-        historyTab.setText("Riwayat  " + all.stream().filter(p -> p.status.equalsIgnoreCase("Selesai")).count());
+        historyCount.setText(selesai.size() + " pesanan selesai  ·  Total " + formatPrice(pendapatan));
+        historyTab.setText("Riwayat  " + all.stream().filter(p -> p.status != null && p.status.equalsIgnoreCase("Selesai")).count());
         historyResults.revalidate();
         historyResults.repaint();
     }
@@ -475,9 +498,8 @@ public final class SellerDashboardFrame extends JFrame {
 
         JPanel filters = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         filters.setOpaque(false);
-        styleFilterField(catalogSearch);
         styleFilterCombo(catalogCategory);
-        filters.add(catalogSearch);
+        filters.add(createSearchField(catalogSearch, this::refreshCatalog));
         filters.add(catalogCategory);
         JButton addMenu = new JButton("+ Tambah Menu");
         stylePrimaryButton(addMenu);
@@ -505,14 +527,9 @@ public final class SellerDashboardFrame extends JFrame {
         return panel;
     }
 
-    private static void styleFilterField(JTextField field) {
-        field.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
-        field.setPreferredSize(new Dimension(230, 38));
-        field.setBackground(Color.WHITE);
-        field.setForeground(TEXT);
-        field.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER),
-                new EmptyBorder(8, 11, 8, 11)));
+    private static JPanel createSearchField(JTextField field, Runnable onClear) {
+        return SearchFieldUtil.wrapWithClearButton(
+                field, BORDER, TEXT, MUTED, new Dimension(230, 38), onClear);
     }
 
     private static void styleFilterCombo(JComboBox<String> combo) {
@@ -558,6 +575,9 @@ public final class SellerDashboardFrame extends JFrame {
         if (filter == null || filter.equals("Semua Metode Pembayaran")) {
             return true;
         }
+        if (pesanan.metode == null) {
+            return false;
+        }
         if (filter.equals("Transfer Bank")) {
             return pesanan.metode.startsWith("Transfer Bank");
         }
@@ -575,11 +595,35 @@ public final class SellerDashboardFrame extends JFrame {
                 new EmptyBorder(12, 3, 12, 3)));
     }
 
+    private boolean hasActiveDropdown() {
+        for (Component comp : orderResults.getComponents()) {
+            if (comp instanceof Container && hasOpenCombo((Container) comp)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasOpenCombo(Container container) {
+        for (Component c : container.getComponents()) {
+            if (c instanceof JComboBox && ((JComboBox<?>) c).isPopupVisible()) {
+                return true;
+            }
+            if (c instanceof Container && hasOpenCombo((Container) c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void refreshOrders() {
+        if (hasActiveDropdown()) {
+            return;
+        }
         List<Pesanan> all;
-        lastOrderMarker = controller.penandaPesanan();
         try {
             all = controller.bacaPesanan();
+            lastOrderMarker = controller.penandaPesanan();
         } catch (IOException exception) {
             orderResults.removeAll();
             JLabel error = new JLabel("Pesanan tidak dapat dibaca: " + exception.getMessage());
@@ -592,13 +636,18 @@ public final class SellerDashboardFrame extends JFrame {
         updateOrderSummary(all);
         String query = orderSearch.getText().trim().toLowerCase(Locale.ROOT);
         String selectedStatus = (String) statusFilter.getSelectedItem();
-        // Pesanan yang sudah selesai tidak lagi ditampilkan di daftar dashboard toko.
+        boolean showRejectedFilter = "Ditolak".equalsIgnoreCase(selectedStatus);
+        // Secara bawaan hanya tampilkan pesanan aktif; jika filter "Ditolak" dipilih, tampilkan yang ditolak/dibatalkan.
         List<Pesanan> filtered = all.stream()
-                .filter(p -> !p.status.equalsIgnoreCase("Selesai"))
-                .filter(p -> selectedStatus == null || selectedStatus.equals("Semua Status") || p.status.equalsIgnoreCase(selectedStatus))
-                .filter(p -> (p.id + " " + p.nama).toLowerCase(Locale.ROOT).contains(query))
+                .filter(p -> p.status != null && (showRejectedFilter
+                        ? (p.status.equalsIgnoreCase("Ditolak") || p.status.equalsIgnoreCase("Dibatalkan"))
+                        : (!p.status.equalsIgnoreCase("Selesai")
+                                && !p.status.equalsIgnoreCase("Dibatalkan")
+                                && !p.status.equalsIgnoreCase("Ditolak"))))
+                .filter(p -> showRejectedFilter || selectedStatus == null || selectedStatus.equals("Semua Status")
+                        || p.status.equalsIgnoreCase(selectedStatus))
+                .filter(p -> (p.id + " " + (p.nama == null ? "" : p.nama)).toLowerCase(Locale.ROOT).contains(query))
                 .collect(Collectors.toList());
-        java.util.Collections.reverse(filtered); // pesanan terbaru di atas
         orderResults.removeAll();
         if (filtered.isEmpty()) {
             JLabel empty = new JLabel(all.isEmpty() ? "Belum ada pesanan. Pesanan akan muncul setelah pembeli menyelesaikan konfirmasi pembayaran." : "Tidak ada pesanan aktif yang cocok. Pesanan yang sudah diambil ada di tab Riwayat.");
@@ -612,13 +661,13 @@ public final class SellerDashboardFrame extends JFrame {
                 JPanel details = new JPanel();
                 details.setOpaque(false);
                 details.setLayout(new BoxLayout(details, BoxLayout.Y_AXIS));
-                JLabel title = new JLabel(p.id + "  ·  " + p.nama);
+                JLabel title = new JLabel(p.id + "  ·  " + (p.nama == null ? "" : p.nama));
                 title.setForeground(TEXT);
                 title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
-                JLabel info = new JLabel("Pembayaran: " + p.metode + "  ·  Total: " + formatPrice(p.total)
-                        + (p.hp.isBlank() ? "" : "  ·  HP: " + p.hp) + "  ·  " + p.waktu);
+                JLabel info = new JLabel("Pembayaran: " + (p.metode == null ? "-" : p.metode) + "  ·  Total: " + formatPrice(p.total)
+                        + (p.hp == null || p.hp.isBlank() ? "" : "  ·  HP: " + p.hp) + "  ·  " + p.waktu);
                 info.setForeground(MUTED);
-                JLabel items = new JLabel("<html>" + p.rincian.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>") + "</html>");
+                JLabel items = new JLabel(formatOrderItemsHtml(p));
                 items.setForeground(TEXT);
                 JLabel status = new JLabel("Status: " + p.status);
                 status.setForeground(PRIMARY);
@@ -627,47 +676,23 @@ public final class SellerDashboardFrame extends JFrame {
                 details.add(info);
                 details.add(Box.createVerticalStrut(5));
                 details.add(items);
+                if (p.shouldDisplayOrderCatatan()) {
+                    JLabel noteLabel = new JLabel("Catatan: " + p.getCatatan());
+                    noteLabel.setFont(new Font(Font.SANS_SERIF, Font.ITALIC, 13));
+                    noteLabel.setForeground(new Color(175, 75, 25));
+                    details.add(Box.createVerticalStrut(4));
+                    details.add(noteLabel);
+                }
                 details.add(Box.createVerticalStrut(5));
                 details.add(status);
                 JPanel actions = new JPanel();
                 actions.setLayout(new BoxLayout(actions, BoxLayout.Y_AXIS));
                 actions.setOpaque(false);
-                JComboBox<String> statusDropdown = new JComboBox<>(new String[]{
-                        "Menunggu konfirmasi", "Diproses", "Siap Diambil", "Selesai"});
-                statusDropdown.setSelectedItem(p.status);
-                statusDropdown.setMaximumSize(new Dimension(190, 34));
-                statusDropdown.setAlignmentX(Component.CENTER_ALIGNMENT);
-                statusDropdown.addActionListener(event -> {
-                    String statusBaru = (String) statusDropdown.getSelectedItem();
-                    if (statusBaru == null || statusBaru.equalsIgnoreCase(p.status)) return;
-                    int pilihan = JOptionPane.showOptionDialog(this,
-                            "Ubah status pesanan " + p.id + " dari " + p.status + " menjadi " + statusBaru + "?",
-                            "Konfirmasi perubahan status", JOptionPane.DEFAULT_OPTION,
-                            JOptionPane.QUESTION_MESSAGE, null, new Object[]{"Setuju", "Batal"}, "Setuju");
-                    if (pilihan != 0) {
-                        statusDropdown.setSelectedItem(p.status);
-                        return;
-                    }
-                    try {
-                        controller.ubahStatusPesanan(p.id, statusBaru);
-                        refreshOrders();
-                        JOptionPane.showMessageDialog(this, "Status pesanan berhasil diubah menjadi "
-                                        + statusBaru + ".",
-                                "KantinKu", JOptionPane.INFORMATION_MESSAGE);
-                    } catch (IOException ex) {
-                        statusDropdown.setSelectedItem(p.status);
-                        JOptionPane.showMessageDialog(this,
-                                "Status pesanan gagal diperbarui: " + ex.getMessage(),
-                                "KantinKu", JOptionPane.ERROR_MESSAGE);
-                    }
-                });
-                actions.add(statusDropdown);
-                actions.add(Box.createVerticalStrut(8));
-                String next = p.status.equalsIgnoreCase("Menunggu konfirmasi") ? "Diproses"
-                        : p.status.equalsIgnoreCase("Diproses") ? "Siap Diambil"
-                        : p.status.equalsIgnoreCase("Siap Diambil") ? "Selesai" : null;
+                String next = p.status != null && p.status.equalsIgnoreCase("Menunggu konfirmasi") ? "Diproses"
+                        : p.status != null && p.status.equalsIgnoreCase("Diproses") ? "Siap Diambil"
+                        : p.status != null && p.status.equalsIgnoreCase("Siap Diambil") ? "Selesai" : null;
                 if (next != null) {
-                    String buttonText = p.status.equalsIgnoreCase("Menunggu konfirmasi")
+                    String buttonText = p.status != null && p.status.equalsIgnoreCase("Menunggu konfirmasi")
                             ? "Setuju" : "Ubah ke " + next;
                     JButton update = createMenuAction(buttonText);
                     update.setBorder(BorderFactory.createCompoundBorder(
@@ -679,8 +704,8 @@ public final class SellerDashboardFrame extends JFrame {
                     update.getModel().addChangeListener(ev -> update.setBackground(
                             update.getModel().isRollover() ? PRIMARY_HOVER : PRIMARY));
                     update.addActionListener(event -> {
-                        String message = p.status.equalsIgnoreCase("Menunggu konfirmasi")
-                                ? "Setujui pesanan " + p.id + " dari " + p.nama + "?"
+                        String message = p.status != null && p.status.equalsIgnoreCase("Menunggu konfirmasi")
+                                ? "Setujui pesanan " + p.id + " dari " + (p.nama == null ? "" : p.nama) + "?"
                                 : "Ubah status pesanan " + p.id + " menjadi " + next + "?";
                         int answer = JOptionPane.showOptionDialog(this, message, "Konfirmasi pesanan",
                                 JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null,
@@ -690,7 +715,7 @@ public final class SellerDashboardFrame extends JFrame {
                             controller.ubahStatusPesanan(p.id, next);
                             refreshOrders();
                             JOptionPane.showMessageDialog(this,
-                                    p.status.equalsIgnoreCase("Menunggu konfirmasi")
+                                    p.status != null && p.status.equalsIgnoreCase("Menunggu konfirmasi")
                                             ? "Pesanan berhasil dikonfirmasi."
                                             : "Status pesanan berhasil diperbarui.",
                                     "KantinKu", JOptionPane.INFORMATION_MESSAGE);
@@ -700,6 +725,33 @@ public final class SellerDashboardFrame extends JFrame {
                         }
                     });
                     actions.add(update);
+                }
+                if (p.status != null && p.status.equalsIgnoreCase("Menunggu konfirmasi")) {
+                    JButton reject = createMenuAction("Tolak");
+                    reject.setBorder(BorderFactory.createCompoundBorder(
+                            BorderFactory.createLineBorder(new Color(130, 115, 105)),
+                            new EmptyBorder(7, 14, 7, 14)));
+                    reject.setBackground(new Color(130, 115, 105));
+                    reject.setForeground(Color.WHITE);
+                    reject.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 12));
+                    reject.addActionListener(event -> {
+                        int confirm = JOptionPane.showConfirmDialog(this,
+                                "Tolak pesanan " + p.id + " dari " + (p.nama == null ? "" : p.nama) + "?\nStok menu akan dikembalikan.",
+                                "Tolak Pesanan", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+                        if (confirm == JOptionPane.YES_OPTION) {
+                            try {
+                                controller.ubahStatusPesanan(p.id, "Ditolak");
+                                refreshOrders();
+                                JOptionPane.showMessageDialog(this, "Pesanan berhasil ditolak dan stok dikembalikan.",
+                                        "KantinKu", JOptionPane.INFORMATION_MESSAGE);
+                            } catch (IOException ex) {
+                                JOptionPane.showMessageDialog(this, "Gagal menolak pesanan: " + ex.getMessage(),
+                                        "KantinKu", JOptionPane.ERROR_MESSAGE);
+                            }
+                        }
+                    });
+                    actions.add(Box.createVerticalStrut(6));
+                    actions.add(reject);
                 }
                 card.add(details, BorderLayout.CENTER);
                 card.add(actions, BorderLayout.EAST); // tombol konfirmasi sebaris dengan detail pesanan
@@ -711,17 +763,50 @@ public final class SellerDashboardFrame extends JFrame {
         }
         orderResults.add(Box.createVerticalGlue());
         orderCount.setText(filtered.size() + " pesanan");
-        ordersTab.setText("Pesanan  " + all.stream().filter(p -> !p.status.equalsIgnoreCase("Selesai")).count());
+        ordersTab.setText("Pesanan  " + all.stream().filter(p -> p.status != null
+                && !p.status.equalsIgnoreCase("Selesai") && !p.status.equalsIgnoreCase("Dibatalkan")
+                && !p.status.equalsIgnoreCase("Ditolak")).count());
         refreshHistory(all);
         orderResults.revalidate();
         orderResults.repaint();
     }
 
+    private static String formatOrderItemsHtml(Pesanan order) {
+        List<DetailPesanan> details = order.getDetails();
+        if (details == null || details.isEmpty()) {
+            String rincianAman = order.rincian == null ? "" : order.rincian;
+            return "<html>" + escapeHtml(rincianAman).replace("\n", "<br>") + "</html>";
+        }
+        StringBuilder html = new StringBuilder("<html>");
+        for (int i = 0; i < details.size(); i++) {
+            if (i > 0) {
+                html.append("<br>");
+            }
+            DetailPesanan item = details.get(i);
+            html.append(escapeHtml(item.getMenuName()))
+                    .append(" x").append(item.getQuantity())
+                    .append(" (").append(formatPrice(item.getSubtotal())).append(")");
+            if (item.getNote() != null && !item.getNote().isBlank()) {
+                html.append("<br><span style='color:#AF4B19; font-style:italic;'>")
+                        .append("&nbsp;&nbsp;&bull; Catatan: ")
+                        .append(escapeHtml(item.getNote().trim()))
+                        .append("</span>");
+            }
+        }
+        html.append("</html>");
+        return html.toString();
+    }
+
+    private static String escapeHtml(String value) {
+        if (value == null) return "";
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
     private void updateOrderSummary(List<Pesanan> all) {
-        long pending = all.stream().filter(p -> p.status.equalsIgnoreCase("Menunggu konfirmasi")).count();
-        long processing = all.stream().filter(p -> p.status.equalsIgnoreCase("Diproses")
-                || p.status.equalsIgnoreCase("Siap Diambil")).count();
-        long completed = all.stream().filter(p -> p.status.equalsIgnoreCase("Selesai")).count();
+        long pending = all.stream().filter(p -> p.status != null && p.status.equalsIgnoreCase("Menunggu konfirmasi")).count();
+        long processing = all.stream().filter(p -> p.status != null && (p.status.equalsIgnoreCase("Diproses")
+                || p.status.equalsIgnoreCase("Siap Diambil"))).count();
+        long completed = all.stream().filter(p -> p.status != null && p.status.equalsIgnoreCase("Selesai")).count();
         pendingOrdersValue.setText(Long.toString(pending));
         totalOrdersValue.setText(Integer.toString(all.size()));
         processingOrdersValue.setText(Long.toString(processing));
@@ -729,8 +814,8 @@ public final class SellerDashboardFrame extends JFrame {
     }
 
     private void refreshCatalog() {
-        lastCatalogMarker = controller.penandaKatalog();
         List<MenuItem> all = controller.bacaMenu();
+        lastCatalogMarker = controller.penandaKatalog();
         String query = catalogSearch.getText().trim().toLowerCase(Locale.ROOT);
         String selectedCategory = (String) catalogCategory.getSelectedItem();
         List<MenuItem> filtered = all.stream()
@@ -815,40 +900,39 @@ public final class SellerDashboardFrame extends JFrame {
     }
 
     private ImageIcon loadMenuIcon(MenuItem item) {
+        if (item == null) return null;
         String fileName = item.getImageName();
         if (fileName == null || fileName.isBlank()) {
             return null;
         }
-        java.net.URL resource = SellerDashboardFrame.class.getResource("/images/" + fileName);
-        if (resource != null) {
-            try {
-                java.awt.Image image = ImageIO.read(resource);
-                if (image != null) {
-                    return new ImageIcon(image.getScaledInstance(72, 62, java.awt.Image.SCALE_SMOOTH));
-                }
-            } catch (IOException exception) {
-                JOptionPane.showMessageDialog(this,
-                        "Gambar menu \"" + fileName + "\" tidak dapat dibaca: " + exception.getMessage(),
-                        "Gambar menu tidak tersedia", JOptionPane.ERROR_MESSAGE);
-                return null;
-            }
-        }
-        for (Path candidate : imageCandidates(fileName)) {
-            if (Files.isRegularFile(candidate)) {
+        return iconCache.computeIfAbsent(fileName, name -> {
+            java.net.URL resource = SellerDashboardFrame.class.getResource("/images/" + name);
+            if (resource != null) {
                 try {
-                    java.awt.Image image = ImageIO.read(candidate.toFile());
+                    java.awt.Image image = ImageIO.read(resource);
                     if (image != null) {
                         return new ImageIcon(image.getScaledInstance(72, 62, java.awt.Image.SCALE_SMOOTH));
                     }
                 } catch (IOException exception) {
-                    JOptionPane.showMessageDialog(this,
-                            "Gambar menu \"" + fileName + "\" tidak dapat dibaca: " + exception.getMessage(),
-                            "Gambar menu tidak tersedia", JOptionPane.ERROR_MESSAGE);
+                    System.err.println("Gambar menu \"" + name + "\" tidak dapat dibaca: " + exception.getMessage());
                     return null;
                 }
             }
-        }
-        return null;
+            for (Path candidate : imageCandidates(name)) {
+                if (Files.isRegularFile(candidate)) {
+                    try {
+                        java.awt.Image image = ImageIO.read(candidate.toFile());
+                        if (image != null) {
+                            return new ImageIcon(image.getScaledInstance(72, 62, java.awt.Image.SCALE_SMOOTH));
+                        }
+                    } catch (IOException exception) {
+                        System.err.println("Gambar menu \"" + name + "\" tidak dapat dibaca: " + exception.getMessage());
+                        return null;
+                    }
+                }
+            }
+            return null;
+        });
     }
 
     private static List<Path> imageCandidates(String fileName) {
@@ -863,7 +947,82 @@ public final class SellerDashboardFrame extends JFrame {
                 workingDirectory.resolve("..").resolve("..").resolve("..").resolve("images").resolve(fileName).normalize());
     }
 
-    private static String formatPrice(int price) {
+    private String copyImageToAssets(File sourceFile) throws IOException {
+        Path sourcePath = sourceFile.toPath().toAbsolutePath().normalize();
+        Path targetDir = resolveImagesDirectory().toAbsolutePath().normalize();
+        Files.createDirectories(targetDir);
+
+        String originalName = sourcePath.getFileName().toString();
+        if (sourcePath.getParent() != null && sourcePath.getParent().equals(targetDir)
+                && originalName.length() <= 120) {
+            iconCache.remove(originalName);
+            return originalName;
+        }
+
+        String sanitized = sanitizeImageFileName(originalName);
+        Path destination = uniqueImagePath(targetDir, sanitized);
+        Files.copy(sourcePath, destination, StandardCopyOption.REPLACE_EXISTING);
+        String savedName = destination.getFileName().toString();
+        iconCache.remove(savedName);
+        return savedName;
+    }
+
+    private static Path resolveImagesDirectory() {
+        Path workingDirectory = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
+        List<Path> candidates = List.of(
+                workingDirectory.resolve("src").resolve("images"),
+                workingDirectory.resolve("KantinKuApp").resolve("src").resolve("images"));
+        for (Path candidate : candidates) {
+            if (Files.isDirectory(candidate)) {
+                return candidate;
+            }
+        }
+        for (Path candidate : candidates) {
+            if (Files.isDirectory(candidate.getParent())) {
+                return candidate;
+            }
+        }
+        return workingDirectory.resolve("src").resolve("images");
+    }
+
+    private static String sanitizeImageFileName(String originalName) {
+        String clean = originalName == null ? "" : originalName.trim().replace('\\', '_').replace('/', '_');
+        int dot = clean.lastIndexOf('.');
+        String base = dot > 0 ? clean.substring(0, dot) : clean;
+        String ext = dot > 0 && dot < clean.length() - 1 ? clean.substring(dot) : ".png";
+        base = base.replaceAll("[^a-zA-Z0-9._ -]", "_").trim();
+        if (base.isEmpty()) {
+            base = "menu-image";
+        }
+        ext = ext.replaceAll("[^a-zA-Z0-9.]", "");
+        if (ext.length() <= 1) {
+            ext = ".png";
+        }
+        int maxBaseLen = Math.max(1, 100 - ext.length());
+        if (base.length() > maxBaseLen) {
+            base = base.substring(0, maxBaseLen).trim();
+        }
+        return base + ext;
+    }
+
+    private static Path uniqueImagePath(Path targetDir, String fileName) {
+        Path candidate = targetDir.resolve(fileName);
+        if (!Files.exists(candidate)) {
+            return candidate;
+        }
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        String ext = dot > 0 ? fileName.substring(dot) : "";
+        for (int index = 2; index < 1000; index++) {
+            Path numbered = targetDir.resolve(base + "-" + index + ext);
+            if (!Files.exists(numbered)) {
+                return numbered;
+            }
+        }
+        return targetDir.resolve(base + "-" + System.currentTimeMillis() + ext);
+    }
+
+    private static String formatPrice(long price) {
         NumberFormat formatter = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("id-ID"));
         formatter.setMaximumFractionDigits(0);
         return formatter.format(price);
@@ -924,7 +1083,17 @@ public final class SellerDashboardFrame extends JFrame {
         JTextField price = new JTextField(current == null ? "" : Integer.toString(current.getPrice()), 28);
         setDigitsOnly(price);
         JComboBox<String> category = new JComboBox<>(new String[]{"Makanan", "Minuman"});
-        JTextField imageName = new JTextField(current == null ? "" : current.getImageName(), 28);
+        JTextField imageDisplay = new JTextField(
+                current == null || current.getImageName() == null ? "" : current.getImageName(), 20);
+        imageDisplay.setEditable(false);
+        imageDisplay.setBackground(Color.WHITE);
+        imageDisplay.setForeground(TEXT);
+        if (current != null && current.getImageName() != null && !current.getImageName().isBlank()) {
+            imageDisplay.setToolTipText(current.getImageName());
+        }
+        JButton chooseFileButton = createMenuAction("Choose File");
+        chooseFileButton.setCursor(new Cursor(Cursor.HAND_CURSOR));
+        final File[] selectedImageFile = new File[1];
         JTextField stock = new JTextField(Integer.toString(
                 current == null ? Menu.STOK_AWAL : current.getStock()), 28);
         setDigitsOnly(stock);
@@ -933,6 +1102,43 @@ public final class SellerDashboardFrame extends JFrame {
         }
 
         JPanel form = new JPanel(new GridBagLayout());
+        chooseFileButton.addActionListener(event -> {
+            JFileChooser chooser = new JFileChooser();
+            chooser.setDialogTitle("Pilih Gambar Menu");
+            chooser.setAcceptAllFileFilterUsed(false);
+            chooser.setFileFilter(new FileNameExtensionFilter(
+                    "File Gambar (JPG, JPEG, PNG, GIF)", "jpg", "jpeg", "png", "gif"));
+            if (lastImageDirectory != null && Files.isDirectory(lastImageDirectory.toPath())) {
+                chooser.setCurrentDirectory(lastImageDirectory);
+            }
+            if (chooser.showOpenDialog(form) == JFileChooser.APPROVE_OPTION) {
+                File chosen = chooser.getSelectedFile();
+                if (chosen != null) {
+                    lastImageDirectory = chosen.getParentFile();
+                    try {
+                        if (!Files.isRegularFile(chosen.toPath()) || ImageIO.read(chosen) == null) {
+                            JOptionPane.showMessageDialog(form,
+                                    "File yang dipilih bukan gambar yang valid (gunakan JPG, JPEG, PNG, atau GIF).",
+                                    "Gambar tidak valid", JOptionPane.WARNING_MESSAGE);
+                            return;
+                        }
+                    } catch (IOException exception) {
+                        JOptionPane.showMessageDialog(form,
+                                "File gambar tidak dapat dibaca: " + exception.getMessage(),
+                                "Gambar tidak valid", JOptionPane.WARNING_MESSAGE);
+                        return;
+                    }
+                    selectedImageFile[0] = chosen;
+                    imageDisplay.setText(chosen.getName());
+                    imageDisplay.setToolTipText(chosen.getAbsolutePath());
+                }
+            }
+        });
+        JPanel imagePickerPanel = new JPanel(new BorderLayout(8, 0));
+        imagePickerPanel.setOpaque(false);
+        imagePickerPanel.add(imageDisplay, BorderLayout.CENTER);
+        imagePickerPanel.add(chooseFileButton, BorderLayout.EAST);
+
         GridBagConstraints constraints = new GridBagConstraints();
         constraints.gridx = 0;
         constraints.fill = GridBagConstraints.HORIZONTAL;
@@ -944,97 +1150,111 @@ public final class SellerDashboardFrame extends JFrame {
         addFormField(form, constraints, 4, "Harga (Rp)", price);
         addFormField(form, constraints, 6, "Kategori", category);
         addFormField(form, constraints, 8, "Stok (Porsi)", stock);
-        addFormField(form, constraints, 10, "Nama File Gambar", imageName);
-        JLabel hint = new JLabel("Gambar harus tersedia di folder aset aplikasi (src/images).");
+        addFormField(form, constraints, 10, "Gambar Menu", imagePickerPanel);
+        JLabel hint = new JLabel("Pilih gambar (.jpg, .jpeg, .png, .gif) dari file manager, atau kosongkan untuk default.");
         hint.setForeground(MUTED);
         hint.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
         addFormField(form, constraints, 12, "", hint);
 
-        int answer = JOptionPane.showConfirmDialog(this, form,
-                current == null ? "Tambah menu" : "Edit menu",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (answer != JOptionPane.OK_OPTION) {
-            return;
-        }
-        String cleanName = name.getText().trim();
-        if (cleanName.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Nama menu wajib diisi.",
-                    "Data menu belum lengkap", JOptionPane.WARNING_MESSAGE);
-            name.requestFocusInWindow();
-            return;
-        }
-        String cleanDescription = description.getText().trim();
-        if (cleanDescription.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Deskripsi menu wajib diisi.",
-                    "Data menu belum lengkap", JOptionPane.WARNING_MESSAGE);
-            description.requestFocusInWindow();
-            return;
-        }
-        if (price.getText().trim().isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Harga wajib diisi.",
-                    "Data menu belum lengkap", JOptionPane.WARNING_MESSAGE);
-            price.requestFocusInWindow();
-            return;
-        }
-        if (category.getSelectedItem() == null) {
-            JOptionPane.showMessageDialog(this, "Kategori wajib dipilih.",
-                    "Data menu belum lengkap", JOptionPane.WARNING_MESSAGE);
-            category.requestFocusInWindow();
-            return;
-        }
-        if (stock.getText().trim().isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Stok wajib diisi.",
-                    "Data menu belum lengkap", JOptionPane.WARNING_MESSAGE);
-            stock.requestFocusInWindow();
-            return;
-        }
+        String cleanName;
+        String cleanDescription;
         int parsedPrice;
-        try {
-            parsedPrice = Integer.parseInt(price.getText().trim());
-        } catch (NumberFormatException exception) {
-            JOptionPane.showMessageDialog(this, "Harga harus berupa angka bulat.",
-                    "Harga tidak valid", JOptionPane.WARNING_MESSAGE);
-            price.requestFocusInWindow();
-            return;
-        }
+        String selectedCategory;
         int parsedStock;
-        try {
-            parsedStock = Integer.parseInt(stock.getText().trim());
-        } catch (NumberFormatException exception) {
-            parsedStock = -1;
-        }
-        if (parsedStock < 0 || parsedStock > 9999) {
-            JOptionPane.showMessageDialog(this, "Stok harus berupa angka bulat 0 sampai 9999.",
-                    "Stok tidak valid", JOptionPane.WARNING_MESSAGE);
-            stock.requestFocusInWindow();
-            return;
-        }
-        String cleanImageName = imageName.getText().trim();
-        if (cleanName.isEmpty() || cleanName.length() > 60
-                || cleanDescription.isEmpty() || cleanDescription.length() > 160
-                || parsedPrice < 500 || parsedPrice % 500 != 0) {
-            JOptionPane.showMessageDialog(this,
-                    "Nama maksimal 60 karakter, deskripsi maksimal 160 karakter, dan harga minimal Rp500 "
-                            + "serta kelipatan Rp500.",
-                    "Data menu belum valid", JOptionPane.WARNING_MESSAGE);
-            if (cleanName.length() > 60) name.requestFocusInWindow();
-            else if (cleanDescription.length() > 160) description.requestFocusInWindow();
-            else price.requestFocusInWindow();
-            return;
-        }
-        if (cleanImageName.length() > 120 || cleanImageName.contains("/") || cleanImageName.contains("\\")) {
-            JOptionPane.showMessageDialog(this,
-                    "Masukkan nama file gambar saja, tanpa folder atau alamat web.",
-                    "Nama gambar tidak valid", JOptionPane.WARNING_MESSAGE);
-            imageName.requestFocusInWindow();
-            return;
+        String cleanImageName;
+
+        while (true) {
+            int answer = JOptionPane.showConfirmDialog(this, form,
+                    current == null ? "Tambah menu" : "Edit menu",
+                    JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+            if (answer != JOptionPane.OK_OPTION) {
+                return;
+            }
+            cleanName = name.getText().trim();
+            if (cleanName.isEmpty()) {
+                JOptionPane.showMessageDialog(this, "Nama menu wajib diisi.",
+                        "Data menu belum lengkap", JOptionPane.WARNING_MESSAGE);
+                name.requestFocusInWindow();
+                continue;
+            }
+            cleanDescription = description.getText().trim();
+            if (cleanDescription.isEmpty()) {
+                JOptionPane.showMessageDialog(this, "Deskripsi menu wajib diisi.",
+                        "Data menu belum lengkap", JOptionPane.WARNING_MESSAGE);
+                description.requestFocusInWindow();
+                continue;
+            }
+            if (price.getText().trim().isEmpty()) {
+                JOptionPane.showMessageDialog(this, "Harga wajib diisi.",
+                        "Data menu belum lengkap", JOptionPane.WARNING_MESSAGE);
+                price.requestFocusInWindow();
+                continue;
+            }
+            if (category.getSelectedItem() == null) {
+                JOptionPane.showMessageDialog(this, "Kategori wajib dipilih.",
+                        "Data menu belum lengkap", JOptionPane.WARNING_MESSAGE);
+                category.requestFocusInWindow();
+                continue;
+            }
+            if (stock.getText().trim().isEmpty()) {
+                JOptionPane.showMessageDialog(this, "Stok wajib diisi.",
+                        "Data menu belum lengkap", JOptionPane.WARNING_MESSAGE);
+                stock.requestFocusInWindow();
+                continue;
+            }
+            try {
+                parsedPrice = Integer.parseInt(price.getText().trim());
+            } catch (NumberFormatException exception) {
+                JOptionPane.showMessageDialog(this, "Harga harus berupa angka bulat.",
+                        "Harga tidak valid", JOptionPane.WARNING_MESSAGE);
+                price.requestFocusInWindow();
+                continue;
+            }
+            try {
+                parsedStock = Integer.parseInt(stock.getText().trim());
+            } catch (NumberFormatException exception) {
+                parsedStock = -1;
+            }
+            if (parsedStock < 0 || parsedStock > 9999) {
+                JOptionPane.showMessageDialog(this, "Stok harus berupa angka bulat 0 sampai 9999.",
+                        "Stok tidak valid", JOptionPane.WARNING_MESSAGE);
+                stock.requestFocusInWindow();
+                continue;
+            }
+            if (cleanName.isEmpty() || cleanName.length() > 60
+                    || cleanDescription.isEmpty() || cleanDescription.length() > 160
+                    || parsedPrice < 500 || parsedPrice % 500 != 0) {
+                JOptionPane.showMessageDialog(this,
+                        "Nama maksimal 60 karakter, deskripsi maksimal 160 karakter, dan harga minimal Rp500 "
+                                + "serta kelipatan Rp500.",
+                        "Data menu belum valid", JOptionPane.WARNING_MESSAGE);
+                if (cleanName.length() > 60) name.requestFocusInWindow();
+                else if (cleanDescription.length() > 160) description.requestFocusInWindow();
+                else price.requestFocusInWindow();
+                continue;
+            }
+            if (selectedImageFile[0] != null && !Files.isRegularFile(selectedImageFile[0].toPath())) {
+                JOptionPane.showMessageDialog(this,
+                        "File gambar yang dipilih tidak ditemukan. Silakan pilih ulang.",
+                        "Gambar tidak ditemukan", JOptionPane.WARNING_MESSAGE);
+                chooseFileButton.requestFocusInWindow();
+                continue;
+            }
+            break;
         }
 
-        String selectedCategory = (String) category.getSelectedItem();
-        if (cleanImageName.isEmpty()) {
-            cleanImageName = current != null && !current.getImageName().isBlank()
+        selectedCategory = (String) category.getSelectedItem();
+        if (selectedImageFile[0] != null) {
+            try {
+                cleanImageName = copyImageToAssets(selectedImageFile[0]);
+            } catch (IOException exception) {
+                showStorageError(exception);
+                return;
+            }
+        } else {
+            cleanImageName = current != null && current.getImageName() != null && !current.getImageName().isBlank()
                     ? current.getImageName()
-                    : selectedCategory.equals("Makanan") ? "PEMPEK.jpeg" : "ES TEH.jpeg";
+                    : "Makanan".equalsIgnoreCase(selectedCategory) ? "PEMPEK.jpeg" : "ES TEH.jpeg";
         }
         MenuItem updated = current == null
                 ? controller.buatMenu(cleanName, cleanDescription, parsedPrice,
